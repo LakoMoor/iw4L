@@ -18,6 +18,21 @@ mod entry {
             .map_err(|e| JsValue::from_str(&e))
     }
 
+    /// Mount one shard tagged with `name` so it can be unmounted when switching maps.
+    #[wasm_bindgen]
+    pub fn mount_named_shard(game_dir: &str, name: &str, bytes: Vec<u8>) -> Result<u32, JsValue> {
+        let root = format!("{GAMES}/{game_dir}");
+        vfs::mount_named_shard(root, name, bytes)
+            .map(|n| n as u32)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Remove all files previously mounted under `name`.
+    #[wasm_bindgen]
+    pub fn unmount_shard(name: &str) -> u32 {
+        vfs::unmount_shard(name) as u32
+    }
+
     /// Start the main menu on the canvas `#iw4l-canvas`.
     #[wasm_bindgen]
     pub fn run() {
@@ -72,7 +87,7 @@ mod entry {
         let wanted = |path: &str, len: usize| {
             let lower = path.to_lowercase();
             len <= 1 << 20
-                && (lower.ends_with(".cfg") || lower.ends_with(".txt"))
+                && (lower.ends_with(".cfg") || lower.ends_with(".txt") || lower.ends_with(".dat"))
                 && !lower.contains("log")
         };
         for (path, bytes) in vfs::export_written("/iw4l-artifacts", wanted) {
@@ -123,6 +138,15 @@ mod entry {
         });
     }
 
+    /// Update the map and mode of the hosted lobby.
+    #[wasm_bindgen]
+    pub fn net_update_lobby(map: &str, mode: &str) {
+        net::web_link::request(net::web_link::PageAction::UpdateLobby {
+            map: map.to_owned(),
+            mode: mode.to_owned(),
+        });
+    }
+
     /// Join the first room the lobby list shows.
     #[wasm_bindgen]
     pub fn net_join_first() {
@@ -136,6 +160,18 @@ mod entry {
             map: map.to_owned(),
             mode: mode.to_owned(),
         });
+    }
+
+    /// Leave or close the current lobby.
+    #[wasm_bindgen]
+    pub fn net_leave() {
+        net::web_link::request(net::web_link::PageAction::LeaveLobby);
+    }
+
+    /// Live multiplayer state as JSON for the page UI.
+    #[wasm_bindgen]
+    pub fn net_status() -> String {
+        net::web_link::status_json()
     }
 
     fn start(mode: bootstrap::LaunchMode) {

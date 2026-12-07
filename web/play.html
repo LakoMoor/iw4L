@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@400;600;700&family=Russo+One&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#0d0f0a;--panel:rgba(8,10,6,.82);--edge:#59604a;--text:#e9eadf;--dim:#a3a892;--amber:#f0a30a;--amber-d:#b97a00;--red:#d8442a;--ok:#9bb25b;
+:root{--bg:#0d0f0a;--panel:rgba(8,10,6,.86);--edge:#59604a;--text:#e9eadf;--dim:#a3a892;--amber:#f0a30a;--amber-d:#b97a00;--red:#d8442a;--ok:#9bb25b;
   --display:"Russo One","Arial Narrow",Impact,sans-serif;--body:"Exo 2",system-ui,sans-serif}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:400 1rem/1.5 var(--body)}
@@ -17,44 +17,65 @@ body.running #iw4l-canvas{display:block}
 body.running #gate{display:none}
 #gate{min-height:100%;display:grid;place-items:center;padding:1.5rem;
   background:radial-gradient(120% 80% at 70% 0%,rgba(120,128,92,.28),transparent 60%),linear-gradient(180deg,#12150d,#0a0b07)}
-.card{width:min(40rem,100%);background:var(--panel);border:1px solid var(--edge);padding:1.5rem;position:relative}
-.card::before,.card::after{content:"";position:absolute;width:14px;height:14px;border:2px solid var(--amber)}
+.card{width:min(42rem,100%);background:var(--panel);border:1px solid var(--edge);padding:1.5rem;position:relative}
+.card::before,.card::after{content:"";position:absolute;width:14px;height:14px;border:2px solid var(--amber);pointer-events:none}
 .card::before{top:-2px;left:-2px;border-right:0;border-bottom:0}
 .card::after{bottom:-2px;right:-2px;border-left:0;border-top:0}
 h1{font:400 1.8rem/1 var(--display);margin:0 0 .5rem;letter-spacing:.04em}
-p{color:var(--dim);margin:.4rem 0 1rem}
-.btn{appearance:none;border:1px solid var(--amber);background:linear-gradient(180deg,var(--amber),var(--amber-d));color:#150e00;font:400 1.05rem var(--display);letter-spacing:.05em;padding:.75rem 1.4rem;cursor:pointer}
+h3{font:600 .95rem/1.2 var(--body);margin:.9rem 0 .4rem;color:var(--text)}
+p{color:var(--dim);margin:.4rem 0 .8rem}
+.warn{border:1px solid var(--red);background:rgba(216,68,42,.14);color:var(--text);padding:.75rem 1rem;margin:0 0 1rem;font-size:.92rem}
+.btn{appearance:none;border:1px solid var(--amber);background:linear-gradient(180deg,var(--amber),var(--amber-d));color:#150e00;font:400 1rem var(--display);letter-spacing:.05em;padding:.65rem 1.2rem;cursor:pointer;transition:filter .12s}
+.btn:hover:not([disabled]){filter:brightness(1.1)}
 .btn[disabled]{opacity:.45;cursor:not-allowed}
 .btn.ghost{background:transparent;color:var(--amber)}
-.row{display:flex;gap:.8rem;flex-wrap:wrap;align-items:center;margin:.8rem 0}
+.btn.sm{font-size:.82rem;padding:.4rem .75rem}
+.row{display:flex;gap:.65rem;flex-wrap:wrap;align-items:center;margin:.65rem 0}
 progress{width:100%;height:.9rem;accent-color:var(--amber)}
 #log{font:.82rem/1.4 ui-monospace,Consolas,monospace;color:var(--dim);max-height:11rem;overflow:auto;white-space:pre-wrap;border-top:1px solid var(--edge);padding-top:.6rem;margin-top:1rem}
 #log .err{color:var(--red)}
+#log .ok{color:var(--ok)}
 a{color:var(--amber)}
-select{background:#10130b;color:var(--text);border:1px solid var(--edge);padding:.5rem .7rem;font:inherit}
-label{color:var(--dim)}
+select,input[type=text],input[type=password]{background:#10130b;color:var(--text);border:1px solid var(--edge);padding:.45rem .65rem;font:inherit}
+label{color:var(--dim);font-size:.92rem}
 details{margin:1rem 0;border-top:1px solid var(--edge);padding-top:.8rem}
-summary{cursor:pointer;font:400 1.1rem var(--display);letter-spacing:.04em}
-textarea{width:100%;background:#10130b;color:var(--text);border:1px solid var(--edge);padding:.5rem;font:.8rem ui-monospace,Consolas,monospace;resize:vertical}
+summary{cursor:pointer;font:400 1.08rem var(--display);letter-spacing:.04em}
+textarea{width:100%;background:#10130b;color:var(--text);border:1px solid var(--edge);padding:.5rem;font:.78rem ui-monospace,Consolas,monospace;resize:vertical}
 body.dragging .card{outline:2px dashed var(--amber);outline-offset:6px}
 #drophint{color:var(--dim);font-size:.85rem;margin:.2rem 0 0}
 #picked.ok{color:var(--ok)}
 #picked.bad{color:var(--red)}
-#peers{list-style:none;padding:0;margin:.8rem 0 0}
-#peers li{padding:.4rem 0;border-bottom:1px solid rgba(89,96,74,.5)}
+#mp-status{background:rgba(255,255,255,.04);border-left:3px solid var(--amber);padding:.55rem .8rem;margin:.6rem 0;font-size:.9rem;color:var(--text)}
+#mp-status.ok{border-left-color:var(--ok)}
+#mp-status.bad{border-left-color:var(--red)}
+#mp-status .sub{display:block;font-size:.82rem;color:var(--dim);margin-top:.2rem}
+#peers,#rooms{list-style:none;padding:0;margin:.6rem 0 0}
+#peers li,#rooms li{padding:.4rem 0;border-bottom:1px solid rgba(89,96,74,.5);display:flex;justify-content:space-between;align-items:center;gap:.5rem;font-size:.9rem}
 #peers .ok{color:var(--ok)}
-#mp-toggle{position:fixed;top:.5rem;right:.5rem;z-index:30;display:none;font:400 .85rem var(--display);padding:.4rem .7rem;border:1px solid var(--amber);background:rgba(8,10,6,.75);color:var(--amber);cursor:pointer}
-body.running #mp-toggle{display:block}
-#mp-slot{position:fixed;top:2.6rem;right:.5rem;z-index:30;width:min(28rem,calc(100% - 1rem));max-height:80vh;overflow:auto;background:var(--panel);border:1px solid var(--edge);padding:0 1rem;display:none}
+#peers .warn-txt{color:var(--amber)}
+#hud-bar{position:fixed;top:.5rem;right:.5rem;z-index:30;display:none;gap:.4rem}
+body.running #hud-bar{display:flex}
+.hud-btn{font:400 .85rem var(--display);padding:.4rem .7rem;border:1px solid var(--amber);background:rgba(8,10,6,.78);color:var(--amber);cursor:pointer}
+.hud-btn:hover{background:rgba(240,163,10,.2)}
+#mp-slot{position:fixed;top:2.8rem;right:.5rem;z-index:30;width:min(30rem,calc(100% - 1rem));max-height:82vh;overflow:auto;background:var(--panel);border:1px solid var(--edge);padding:0 1rem 1rem;display:none}
 #mp-slot.open{display:block}
+.turn-grid{display:grid;grid-template-columns:1fr;gap:.45rem;margin:.5rem 0}
+.turn-grid input{width:100%;font-size:.85rem}
+.step-hint{font-size:.84rem;color:var(--dim);margin:.3rem 0 .5rem}
 </style>
 </head>
 <body>
 <canvas id="iw4l-canvas" tabindex="0"></canvas>
-<button id="mp-toggle" type="button">Multiplayer</button>
+<div id="hud-bar">
+  <button id="fs-toggle" class="hud-btn" type="button" title="Toggle fullscreen">Fullscreen</button>
+  <button id="mp-toggle" class="hud-btn" type="button">Multiplayer</button>
+</div>
 <div id="mp-slot"></div>
 <main id="gate"><div class="card">
   <h1>IW4L — Play</h1>
+  <div id="gpu-warn" class="warn" hidden>
+    <strong>WebGPU is not available in this browser.</strong> IW4L requires WebGPU (Chrome/Edge 113+, Safari 26+, or Firefox with WebGPU enabled).
+  </div>
   <p>Drop the game file (<code>.iw4pk</code>) anywhere on this page, pick a map and press Start. The file stays on your computer: nothing is uploaded, and the browser remembers it for next time.</p>
   <div class="row">
     <button class="btn" id="resume" type="button" hidden>Continue</button>
@@ -68,22 +89,80 @@ body.running #mp-toggle{display:block}
     <select id="map"><option value="mp_rust">Rust</option><option value="mp_boneyard">Scrapyard</option><option value="mp_terminal">Terminal</option><option value="mp_favela">Favela</option></select>
   </div>
   <div class="row"><button class="btn" id="start" disabled>Start</button></div>
-  <details id="mp"><summary>Multiplayer</summary>
-    <p>No server and no open ports: friends connect straight to each other by swapping two codes in any chat.</p>
-    <div class="row"><button class="btn ghost" id="host-new" type="button">Host a match</button><button class="btn ghost" id="join-new" type="button">Join a match</button></div>
+  <details id="mp"><summary>Multiplayer (Peer-to-Peer)</summary>
+    <p>No server and no open ports: friends connect directly over WebRTC by sharing an invite link or code.</p>
+    <div id="mp-status">Not connected. Host a match or join a friend below.</div>
+    <div class="row">
+      <button class="btn ghost sm" id="host-new" type="button">Host a match</button>
+      <button class="btn ghost sm" id="join-new" type="button">Join a match</button>
+    </div>
     <div id="host-box" hidden>
-      <p>1. Send this invite to a friend:</p><textarea id="invite" readonly rows="3"></textarea>
-      <p>2. Paste the answer they send back:</p><textarea id="answer" rows="3"></textarea>
-      <div class="row"><button class="btn" id="accept" type="button">Connect friend</button><button class="btn ghost" id="another" type="button">Invite another friend</button></div>
+      <p class="step-hint">1. Send this invite link or code to a friend:</p>
+      <textarea id="invite" readonly rows="2" placeholder="Generating invite…"></textarea>
+      <div class="row">
+        <button class="btn sm" id="copy-invite-link" type="button" disabled>Copy invite link</button>
+        <button class="btn ghost sm" id="copy-invite" type="button" disabled>Copy code</button>
+        <button class="btn ghost sm" id="another" type="button">New invite for another friend</button>
+      </div>
+      <p class="step-hint">2. Paste the answer code they send back:</p>
+      <textarea id="answer" rows="2" placeholder="Paste friend's IW4L1… answer code here"></textarea>
+      <div class="row">
+        <button class="btn sm" id="accept" type="button">Connect friend</button>
+      </div>
     </div>
     <div id="join-box" hidden>
-      <p>1. Paste the host's invite:</p><textarea id="host-invite" rows="3"></textarea>
-      <div class="row"><button class="btn" id="make-answer" type="button">Create answer</button></div>
-      <p>2. Send this answer back to the host:</p><textarea id="my-answer" readonly rows="3"></textarea>
+      <p class="step-hint">1. Paste the host's invite link or code:</p>
+      <textarea id="host-invite" rows="2" placeholder="Paste host's invite link or IW4L1… code"></textarea>
+      <div class="row">
+        <button class="btn sm" id="make-answer" type="button">Create answer</button>
+      </div>
+      <p class="step-hint">2. Send this answer code back to the host:</p>
+      <textarea id="my-answer" readonly rows="2" placeholder="Answer code will appear here"></textarea>
+      <div class="row">
+        <button class="btn sm" id="copy-answer" type="button" disabled>Copy answer</button>
+      </div>
     </div>
-    <p>Once the game is running: the host opens a room, friends join it.</p>
-    <div class="row"><button class="btn ghost" id="eng-host" type="button">Open a room</button><button class="btn ghost" id="eng-join" type="button">Join the room</button><button class="btn" id="eng-start" type="button">Start the match</button></div>
+
+    <h3>Match &amp; Lobby</h3>
+    <div class="row">
+      <label for="mp-map">Map</label>
+      <select id="mp-map"><option value="mp_rust">Rust</option><option value="mp_boneyard">Scrapyard</option><option value="mp_terminal">Terminal</option><option value="mp_favela">Favela</option></select>
+      <label for="mp-mode">Mode</label>
+      <select id="mp-mode">
+        <option value="war">Team Deathmatch</option>
+        <option value="dm">Free-for-All</option>
+        <option value="dom">Domination</option>
+        <option value="sd">Search &amp; Destroy</option>
+        <option value="sab">Sabotage</option>
+        <option value="koth">Headquarters</option>
+        <option value="dd">Demolition</option>
+        <option value="ctf">Capture the Flag</option>
+      </select>
+    </div>
+    <div class="row">
+      <button class="btn ghost sm" id="eng-host" type="button">Open room</button>
+      <button class="btn ghost sm" id="eng-update" type="button" hidden>Update map/mode</button>
+      <button class="btn sm" id="eng-start" type="button">Start match</button>
+      <button class="btn ghost sm" id="eng-join" type="button">Join room</button>
+      <button class="btn ghost sm" id="eng-leave" type="button" hidden>Leave room</button>
+    </div>
+    <ul id="rooms"></ul>
     <ul id="peers"></ul>
+
+    <details id="turn-box">
+      <summary style="font-size:.9rem">Strict NAT / TURN relay (optional)</summary>
+      <p class="step-hint">Only needed if direct P2P fails behind symmetric NAT or a firewall.</p>
+      <div class="turn-grid">
+        <input id="turn-url" type="text" placeholder="turns:relay.example.com:443?transport=tcp">
+        <input id="turn-user" type="text" placeholder="Username (optional)">
+        <input id="turn-pass" type="password" placeholder="Credential / password (optional)">
+      </div>
+      <div class="row">
+        <button class="btn ghost sm" id="turn-save" type="button">Save relay</button>
+        <button class="btn ghost sm" id="turn-clear" type="button">Clear</button>
+        <span id="turn-msg" style="font-size:.82rem;color:var(--dim)"></span>
+      </div>
+    </details>
   </details>
   <progress id="bar" value="0" max="1" hidden></progress>
   <div id="log" role="log" aria-live="polite"></div>

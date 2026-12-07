@@ -23,16 +23,40 @@ function turnFromAddress() {
   return [server];
 }
 
-export const DEFAULT_ICE = {
-  iceServers: [
-    { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
-    ...(globalThis.IW4L_TURN ?? []),
-    ...turnFromAddress(),
-  ],
-  iceCandidatePoolSize: 2,
-};
+function turnFromStorage() {
+  try {
+    const raw = globalThis.localStorage?.getItem("iw4l.turn");
+    if (!raw) return [];
+    const cfg = JSON.parse(raw);
+    if (!cfg || !cfg.urls) return [];
+    const urls = Array.isArray(cfg.urls)
+      ? cfg.urls.map((u) => String(u).trim()).filter(Boolean)
+      : String(cfg.urls).split(",").map((u) => u.trim()).filter(Boolean);
+    if (!urls.length) return [];
+    const server = { urls };
+    if (cfg.username) { server.username = String(cfg.username); server.credential = String(cfg.credential ?? ""); }
+    return [server];
+  } catch {
+    return [];
+  }
+}
+
+export function buildIceConfig() {
+  return {
+    iceServers: [
+      { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
+      ...(globalThis.IW4L_TURN ?? []),
+      ...turnFromStorage(),
+      ...turnFromAddress(),
+    ],
+    iceCandidatePoolSize: 2,
+  };
+}
+
+export const DEFAULT_ICE = buildIceConfig();
 
 const GATHER_TIMEOUT_MS = 6000;
+const DISCONNECT_GRACE_MS = 10000;
 
 // Reliable messages are cut into chunks so a big blob never trips the browser's
 // message size limit. Header: lane (1), message id (4), index (2), count (2).
@@ -66,10 +90,13 @@ export async function encodeCode(desc) {
 }
 
 export async function decodeCode(code) {
-  const text = code.trim();
-  if (!text.startsWith("IW4L1.")) throw new Error("This is not an IW4L code.");
-  const json = await pipe(unb64url(text.slice(6)), new DecompressionStream("deflate-raw"));
+  const match = String(code || "").match(/IW4L1\.[A-Za-z0-9_-]+/);
+  if (!match) throw new Error("This is not an IW4L code.");
+  const json = await pipe(unb64url(match[0].slice(6)), new DecompressionStream("deflate-raw"));
   const { t, s } = JSON.parse(new TextDecoder().decode(json));
+  if ((t !== "offer" && t !== "answer") || typeof s !== "string") {
+    throw new Error("This IW4L code is damaged.");
+  }
   return { type: t, sdp: s };
 }
 
@@ -95,11 +122,28 @@ class Link {
     this.control = null;
     this.data = null;
     this.open = false;
+    this.disconnectTimer = null;
     pc.addEventListener("iceconnectionstatechange", () => console.log("rtc link " + id + " ice " + pc.iceConnectionState));
     pc.addEventListener("connectionstatechange", () => {
-      console.log("rtc link " + id + " " + pc.connectionState);
       const s = pc.connectionState;
-      if (s === "failed" || s === "disconnected" || s === "closed") this.#closed(s);
+      console.log("rtc link " + id + " " + s);
+      if (s === "connected") {
+        if (this.disconnectTimer) { clearTimeout(this.disconnectTimer); this.disconnectTimer = null; }
+        this.hooks.onState?.(this.id, "connected");
+      } else if (s === "disconnected") {
+        this.hooks.onState?.(this.id, "reconnecting");
+        if (!this.disconnectTimer) {
+          this.disconnectTimer = setTimeout(() => {
+            this.disconnectTimer = null;
+            if (pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+              this.#closed("disconnected");
+            }
+          }, DISCONNECT_GRACE_MS);
+        }
+      } else if (s === "failed" || s === "closed") {
+        if (this.disconnectTimer) { clearTimeout(this.disconnectTimer); this.disconnectTimer = null; }
+        this.#closed(s);
+      }
     });
   }
 
@@ -171,6 +215,8 @@ class Link {
   }
 
   close() {
+    if (this.disconnectTimer) { clearTimeout(this.disconnectTimer); this.disconnectTimer = null; }
+    this.partial?.clear();
     this.control?.close();
     this.data?.close();
     this.pc.close();
@@ -196,19 +242,21 @@ class Link {
 
 /** Shared by Host and Guest: member bookkeeping and the callbacks. */
 class Room {
-  constructor(ice = DEFAULT_ICE) {
+  constructor(ice = buildIceConfig()) {
     this.ice = ice;
     this.links = new Map();
     this.nextId = 1;
     this.onMessage = () => {};
     this.onOpen = () => {};
     this.onClose = () => {};
+    this.onState = () => {};
   }
 
   _link(pc, id = this.nextId++) {
     const link = new Link(id, pc, {
       onMessage: (...a) => this.onMessage(...a),
       onOpen: (...a) => this.onOpen(...a),
+      onState: (...a) => this.onState(...a),
       onClose: (...a) => {
         this.links.delete(a[0]);
         this.onClose(...a);
@@ -253,7 +301,14 @@ export class Host extends Room {
   async accept(member, answerCode) {
     const link = this.links.get(member);
     if (!link) throw new Error("This invite is no longer open.");
-    await link.pc.setRemoteDescription(await decodeCode(answerCode));
+    if (link.pc.signalingState !== "have-local-offer") {
+      throw new Error("This invite was already accepted. Create a new invite for another friend.");
+    }
+    const desc = await decodeCode(answerCode);
+    if (desc.type !== "answer") {
+      throw new Error("Expected a friend's answer code, not an invite code.");
+    }
+    await link.pc.setRemoteDescription(desc);
   }
 }
 
@@ -261,10 +316,15 @@ export class Host extends Room {
 export class Guest extends Room {
   /** Paste the host's invite; resolves to the answer code to send back. */
   async join(inviteCode) {
+    const desc = await decodeCode(inviteCode);
+    if (desc.type !== "offer") {
+      throw new Error("Expected a host's invite code, not an answer code.");
+    }
+    this.close();
     const pc = new RTCPeerConnection(this.ice);
     const link = this._link(pc, 0);
     pc.addEventListener("datachannel", (e) => link.attach(e.channel));
-    await pc.setRemoteDescription(await decodeCode(inviteCode));
+    await pc.setRemoteDescription(desc);
     await pc.setLocalDescription(await pc.createAnswer());
     await gathered(pc);
     return encodeCode(pc.localDescription);

@@ -19,7 +19,11 @@ type Shard = Arc<Pack<Arc<Vec<u8>>>>;
 #[derive(Clone)]
 enum Data {
     Mem(Arc<Vec<u8>>),
-    Packed { pack: Shard, entry: Arc<Entry> },
+    Packed {
+        pack: Shard,
+        entry: Arc<Entry>,
+        shard: String,
+    },
     Archive(Arc<Vec<ArchiveMember>>),
 }
 
@@ -28,6 +32,7 @@ struct ArchiveMember {
     name: String,
     pack: Shard,
     entry: Arc<Entry>,
+    shard: String,
 }
 
 #[derive(Clone)]
@@ -148,6 +153,15 @@ fn data_len(data: &Data) -> u64 {
 /// Entries inside an `.iwd` (`main/iw_00.iwd/images/x.iwi`) become members of
 /// an archive file `main/iw_00.iwd`.
 pub fn mount_shard(root: impl AsRef<Path>, bytes: Vec<u8>) -> Result<usize, String> {
+    mount_named_shard(root, "", bytes)
+}
+
+/// Mount `bytes` tagged with `shard` so it can be unmounted later to reclaim memory.
+pub fn mount_named_shard(
+    root: impl AsRef<Path>,
+    shard: &str,
+    bytes: Vec<u8>,
+) -> Result<usize, String> {
     let pack: Shard = Arc::new(Pack::open(Arc::new(bytes)).map_err(|e| e.to_string())?);
     let root = split_slashes(root.as_ref());
     let mut tree = lock();
@@ -157,12 +171,16 @@ pub fn mount_shard(root: impl AsRef<Path>, bytes: Vec<u8>) -> Result<usize, Stri
         let entry_arc = Arc::new(entry.clone());
         let mut comps = root.clone();
         let rel: Vec<String> = entry.path.split('/').map(str::to_owned).collect();
-        if let Some(at) = rel.iter().position(|p| p.to_ascii_lowercase().ends_with(".iwd")) {
+        if let Some(at) = rel
+            .iter()
+            .position(|p| p.to_ascii_lowercase().ends_with(".iwd"))
+        {
             comps.extend(rel[..=at].iter().cloned());
             archives.entry(comps).or_default().push(ArchiveMember {
                 name: rel[at + 1..].join("/"),
                 pack: Arc::clone(&pack),
                 entry: entry_arc,
+                shard: shard.to_owned(),
             });
         } else {
             comps.extend(rel);
@@ -171,6 +189,7 @@ pub fn mount_shard(root: impl AsRef<Path>, bytes: Vec<u8>) -> Result<usize, Stri
                 Node::File(Data::Packed {
                     pack: Arc::clone(&pack),
                     entry: entry_arc,
+                    shard: shard.to_owned(),
                 }),
             )
             .map_err(|e| e.to_string())?;
@@ -180,7 +199,11 @@ pub fn mount_shard(root: impl AsRef<Path>, bytes: Vec<u8>) -> Result<usize, Stri
     for (comps, mut members) in archives {
         // A later shard extends an archive an earlier one already mounted.
         if let Some(Node::File(Data::Archive(existing))) = tree.get(&comps) {
-            let mut all: Vec<ArchiveMember> = existing.iter().cloned().collect();
+            let mut all: Vec<ArchiveMember> = existing
+                .iter()
+                .filter(|m| shard.is_empty() || m.shard != shard)
+                .cloned()
+                .collect();
             all.append(&mut members);
             members = all;
         }
@@ -188,6 +211,48 @@ pub fn mount_shard(root: impl AsRef<Path>, bytes: Vec<u8>) -> Result<usize, Stri
             .map_err(|e| e.to_string())?;
     }
     Ok(count)
+}
+
+/// Remove all files and archive members previously mounted under `shard`.
+pub fn unmount_shard(shard: &str) -> usize {
+    if shard.is_empty() {
+        return 0;
+    }
+    fn prune(dir: &mut Dir, shard: &str) -> usize {
+        let mut removed = 0;
+        let mut drop_keys = Vec::new();
+        for (key, (_, node)) in dir.0.iter_mut() {
+            match node {
+                Node::Dir(sub) => removed += prune(sub, shard),
+                Node::File(Data::Packed { shard: s, .. }) if s == shard => {
+                    drop_keys.push(key.clone());
+                    removed += 1;
+                }
+                Node::File(Data::Archive(members)) => {
+                    let before = members.len();
+                    if members.iter().any(|m| m.shard == shard) {
+                        let kept: Vec<ArchiveMember> = members
+                            .iter()
+                            .filter(|m| m.shard != shard)
+                            .cloned()
+                            .collect();
+                        removed += before - kept.len();
+                        if kept.is_empty() {
+                            drop_keys.push(key.clone());
+                        } else {
+                            *members = Arc::new(kept);
+                        }
+                    }
+                }
+                Node::File(_) => {}
+            }
+        }
+        for key in drop_keys {
+            dir.0.remove(&key);
+        }
+        removed
+    }
+    prune(&mut lock(), shard)
 }
 
 pub fn archive_entries(archive: &Path) -> Option<Vec<ArchiveEntry>> {
@@ -355,7 +420,10 @@ pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
         match tree.get(&comps) {
             Some(Node::Dir(d)) => d,
             Some(Node::File(_)) => {
-                return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory"));
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "not a directory",
+                ));
             }
             None => return Err(not_found(path)),
         }
@@ -452,7 +520,7 @@ pub fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
 fn read_all(data: &Data) -> io::Result<Vec<u8>> {
     match data {
         Data::Mem(v) => Ok(v.as_ref().clone()),
-        Data::Packed { pack, entry } => pack
+        Data::Packed { pack, entry, .. } => pack
             .read(&entry.path)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
         Data::Archive(_) => Err(io::Error::new(
@@ -465,7 +533,10 @@ fn read_all(data: &Data) -> io::Result<Vec<u8>> {
 fn data_of(path: &Path) -> io::Result<Data> {
     match lock().get(&split_slashes(path)) {
         Some(Node::File(d)) => Ok(d.clone()),
-        Some(Node::Dir(_)) => Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory")),
+        Some(Node::Dir(_)) => Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "is a directory",
+        )),
         None => Err(not_found(path)),
     }
 }
@@ -475,8 +546,12 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 }
 
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
-    String::from_utf8(read(path)?)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+    String::from_utf8(read(path)?).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+    })
 }
 
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
@@ -533,7 +608,11 @@ impl OpenOptions {
             Err(e) if self.create && e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
-        let pos = if self.append { existing.len() as u64 } else { 0 };
+        let pos = if self.append {
+            existing.len() as u64
+        } else {
+            0
+        };
         let mut file = File {
             path: path.to_path_buf(),
             body: Body::Buffer(existing),
@@ -568,7 +647,7 @@ impl File {
         let path = path.as_ref();
         let body = match data_of(path)? {
             Data::Mem(v) => Body::Buffer(v.as_ref().clone()),
-            Data::Packed { pack, entry } => Body::Packed {
+            Data::Packed { pack, entry, .. } => Body::Packed {
                 pack,
                 entry,
                 cache: None,
@@ -708,7 +787,10 @@ impl Seek for File {
             SeekFrom::Current(d) => i128::from(self.pos) + i128::from(d),
         };
         if next < 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek before start"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before start",
+            ));
         }
         self.pos = next as u64;
         Ok(self.pos)
@@ -744,6 +826,8 @@ impl Write for File {
 
 impl std::fmt::Debug for File {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("File").field("path", &self.path).finish_non_exhaustive()
+        f.debug_struct("File")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
     }
 }

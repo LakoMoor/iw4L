@@ -40,45 +40,58 @@ pub(crate) fn load(
     ) {
         return;
     }
-    // The browser keeps the seed in its saved files (IndexedDB), so the same
-    // browser plays under the same account from one visit to the next.
+    // The browser keeps account.dat in its saved files (IndexedDB), preserving
+    // both the signing key and full progression across visits.
     #[cfg(target_arch = "wasm32")]
     {
-        let seed_path = identity.artifacts.join("profile").join("account-seed.txt");
-        let saved = vfs::read_to_string(&seed_path)
+        let profile_dir = identity.artifacts.join("profile");
+        let path = profile_dir.join("account.dat");
+        let loaded = vfs::read(&path)
             .ok()
-            .and_then(|text| {
-                let text = text.trim();
-                let mut seed = [0u8; 32];
-                if text.len() != 64 {
-                    return None;
-                }
-                for (i, byte) in seed.iter_mut().enumerate() {
-                    *byte = u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()?;
-                }
-                net::AccountKey::from_seed(seed).ok()
-            });
-        let made = match saved {
-            Some(key) => Ok(key),
-            None => net::AccountKey::generate().inspect(|key| {
-                let hex: String = key.export_seed().iter().map(|b| format!("{b:02x}")).collect();
-                let _ = vfs::create_dir_all(seed_path.parent().unwrap_or(&identity.artifacts));
-                let _ = vfs::write(&seed_path, hex);
-            }),
-        };
-        match made {
-            Ok(key) => {
-                let account = LocalAccount {
-                    id: key.account(),
-                    key,
-                    snapshot: None,
+            .and_then(|bytes| decode(&bytes).ok())
+            .map(|(account, _)| account);
+        let account = match loaded {
+            Some(account) => Ok(account),
+            None => {
+                let seed_path = profile_dir.join("account-seed.txt");
+                let migrated = vfs::read_to_string(&seed_path).ok().and_then(|text| {
+                    let text = text.trim();
+                    let mut seed = [0u8; 32];
+                    if text.len() != 64 {
+                        return None;
+                    }
+                    for (i, byte) in seed.iter_mut().enumerate() {
+                        *byte = u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()?;
+                    }
+                    net::AccountKey::from_seed(seed).ok()
+                });
+                let key = match migrated {
+                    Some(key) => Ok(key),
+                    None => net::AccountKey::generate(),
                 };
-                commands.insert_resource(net::AccountSaveReceipt(None));
+                key.map(|key| {
+                    let account = LocalAccount {
+                        id: key.account(),
+                        key,
+                        snapshot: None,
+                    };
+                    if let Ok(bytes) = encode(&account) {
+                        let _ = vfs::create_dir_all(&profile_dir);
+                        let _ = vfs::write(&path, bytes);
+                    }
+                    account
+                })
+            }
+        };
+        match account {
+            Ok(account) => {
+                persistence.path = Some(path);
+                persistence.saved = account.snapshot.clone();
+                commands.insert_resource(net::AccountSaveReceipt(account.snapshot.clone()));
                 commands.insert_resource(account);
             }
             Err(_) => warn!("account key generation failed"),
         }
-        let _ = (&identity, &mut persistence);
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -425,21 +438,33 @@ fn save_current(
     next: &LocalAccount,
     expected: Option<&AccountSnapshot>,
 ) -> io::Result<()> {
-    let _lock = lock_file(path)?;
-    let (current, legacy) = read(path)?;
-    if legacy || current.id != next.id || current.key.public_key() != next.key.public_key() {
-        return Err(invalid("account file owner changed since load"));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = expected;
+        let bytes = encode(next)?;
+        if let Some(parent) = path.parent() {
+            vfs::create_dir_all(parent)?;
+        }
+        vfs::write(path, bytes)
     }
-    if current.snapshot == next.snapshot {
-        return Ok(());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _lock = lock_file(path)?;
+        let (current, legacy) = read(path)?;
+        if legacy || current.id != next.id || current.key.public_key() != next.key.public_key() {
+            return Err(invalid("account file owner changed since load"));
+        }
+        if current.snapshot == next.snapshot {
+            return Ok(());
+        }
+        if current.snapshot.as_ref() != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "account file changed since load",
+            ));
+        }
+        write_atomic(path, next, false)
     }
-    if current.snapshot.as_ref() != expected {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "account file changed since load",
-        ));
-    }
-    write_atomic(path, next, false)
 }
 
 fn load_or_create(path: &Path) -> io::Result<LocalAccount> {

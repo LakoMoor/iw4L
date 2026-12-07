@@ -120,7 +120,7 @@ footer p{margin:0 0 .5rem;max-width:46rem}
 <body>
 <header class="top"><div class="wrap">
   <span class="mark">IW4L <b>WEB</b></span>
-  <nav aria-label="Sections"><a href="#check">Check your folder</a><a href="#status">Status</a><a href="#net">Multiplayer</a><a href="https://github.com/LakoMoor/iw4L">GitHub</a></nav>
+  <nav aria-label="Sections"><a href="./play.html">Play</a><a href="#check">Check your folder</a><a href="#status">Status</a><a href="#net">Multiplayer</a><a href="https://github.com/LakoMoor/iw4L">GitHub</a></nav>
 </div></header>
 
 <main>
@@ -129,13 +129,18 @@ footer p{margin:0 0 .5rem;max-width:46rem}
     <div>
       <span class="kicker">Modern Warfare 2 · browser port</span>
       <h1>The whole war in <em>one</em> tab</h1>
-      <p class="lede">The open <a href="https://github.com/vladtrc/iw4L">IW4L</a> engine is being ported to WebAssembly. It uses <strong>your own MW2 files</strong>, and friends connect straight to each other: no VPN, no port forwarding.</p>
+      <p class="lede">The open <a href="https://github.com/vladtrc/iw4L">IW4L</a> engine running natively in WebAssembly + WebGPU. Drop <strong>your own <code>.iw4pk</code> game file</strong> and play solo or peer-to-peer with friends: no VPN, no open ports.</p>
+      <div class="row" style="margin-top:1.5rem">
+        <a class="btn" href="./play.html" style="text-decoration:none">Launch IW4L</a>
+        <a class="btn ghost" href="#net" style="text-decoration:none">How multiplayer works</a>
+      </div>
     </div>
     <ul class="menu" aria-label="Main menu">
+      <li><a href="./play.html">Play in browser <span>WebGPU + WebRTC</span></a></li>
       <li><a href="#check">Check MW2 folder <span>local only</span></a></li>
-      <li><a href="#net">Multiplayer <span>WebRTC</span></a></li>
-      <li><a href="#sizes">Download size <span>0.7–0.8 GB</span></a></li>
-      <li><a href="#status">Port status <span>in progress</span></a></li>
+      <li><a href="#net">Multiplayer <span>peer-to-peer</span></a></li>
+      <li><a href="#sizes">Pack sizes <span>0.7–0.8 GB</span></a></li>
+      <li><a href="#status">Port status <span>playable</span></a></li>
     </ul>
   </section>
 
@@ -158,13 +163,12 @@ footer p{margin:0 0 .5rem;max-width:46rem}
 
 <div class="wrap">
   <section class="block" id="status">
-    <h2>What works and what doesn’t yet</h2>
+    <h2>What works in the browser</h2>
     <ul class="status">
-      <li><span class="tag done">Done</span><div><h3>IW4PK pack format</h3><p>Compressed chunks with the index at the end, so the browser downloads only the map you pick. The pure-Rust reader builds for WebAssembly.</p></div></li>
-      <li><span class="tag done">Done</span><div><h3>Packer and file tracing</h3><p>The engine records which files a map really reads, and only those go into the pack: 11.6 GB becomes 0.7–0.8 GB per map.</p></div></li>
-      <li><span class="tag done">Done</span><div><h3>The engine builds for WebAssembly</h3><p>The whole workspace compiles for the browser: networking, files and time now have browser implementations.</p></div></li>
-      <li><span class="tag doing">In progress</span><div><h3>Running in the browser</h3><p>Entry point, a virtual file system over the packs, and rendering through WebGPU.</p></div></li>
-      <li><span class="tag">Next</span><div><h3>WebRTC multiplayer</h3><p>The host creates an invite, friends paste it and connect directly.</p></div></li>
+      <li><span class="tag done">Done</span><div><h3>IW4PK pack format &amp; file tracing</h3><p>Compressed chunks with an index at the end so only <code>common</code> plus the active map are mounted into memory: 11.6 GB becomes ~0.7–0.8 GB per map, remembered across visits.</p></div></li>
+      <li><span class="tag done">Done</span><div><h3>WebAssembly + WebGPU rendering</h3><p>Full IW4L runtime compiled to WASM with WebGPU rendering, per-sampler flattened SM3 shaders, sun &amp; spot shadows, and post-processing.</p></div></li>
+      <li><span class="tag done">Done</span><div><h3>Web Audio, persistence &amp; touch controls</h3><p>48 kHz Web Audio mixer, IndexedDB persistence for settings, class loadouts, profile and progression, plus automatic touch controls on mobile devices.</p></div></li>
+      <li><span class="tag done">Done</span><div><h3>Serverless WebRTC multiplayer</h3><p>Authoritative host in your browser tab, direct peer-to-peer WebRTC data channels via shareable invite links or codes, live lobby status, map &amp; mode switching, and optional TURN relay.</p></div></li>
     </ul>
   </section>
 

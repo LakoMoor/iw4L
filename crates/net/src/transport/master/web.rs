@@ -74,11 +74,18 @@ enum Wire {
 struct TickCtx {
     now: TickInstant,
     wire: Wire,
+    link_open: bool,
 }
 
 trait Session {
     /// Advance by one step. `true` once the session is over.
     fn tick(&mut self, ctx: &TickCtx, inbox: &mut VecDeque<Msg>, out: &mut Vec<Msg>) -> bool;
+    fn bridge_state(&self) -> Option<MasterBridgeState> {
+        None
+    }
+    fn browser_snapshot(&self) -> Option<MasterBrowserSnapshot> {
+        None
+    }
 }
 
 struct Slot {
@@ -244,6 +251,7 @@ impl Hub {
             let ctx = TickCtx {
                 now,
                 wire: Wire::Local(LOCAL_HOST),
+                link_open: true,
             };
             finished_host = slot.session.tick(&ctx, &mut slot.inbox, &mut out);
             sent.extend(out.into_iter().map(|msg| (LOCAL_HOST, false, msg)));
@@ -258,6 +266,7 @@ impl Hub {
             let ctx = TickCtx {
                 now,
                 wire: Wire::Link,
+                link_open: guest,
             };
             finished_join = slot.session.tick(&ctx, &mut slot.inbox, &mut out);
             sent.extend(out.into_iter().map(|msg| (0, true, msg)));
@@ -273,14 +282,15 @@ impl Hub {
             } else {
                 Wire::Local(slot.local_id)
             };
-            let ctx = TickCtx { now, wire };
+            let ctx = TickCtx {
+                now,
+                wire,
+                link_open: guest,
+            };
             if slot.session.tick(&ctx, &mut slot.inbox, &mut out) {
                 closed.push(slot.local_id);
             }
-            sent.extend(
-                out.into_iter()
-                    .map(|msg| (slot.local_id, guest, msg)),
-            );
+            sent.extend(out.into_iter().map(|msg| (slot.local_id, guest, msg)));
         }
         for id in closed {
             self.browsers.retain(|slot| slot.local_id != id);
@@ -322,10 +332,14 @@ fn forced() -> bool {
 pub enum PageAction {
     /// Create a room on this tab.
     Host { map: String, mode: String },
+    /// Change map and mode of the hosted lobby before starting.
+    UpdateLobby { map: String, mode: String },
     /// Join the first room the lobby list shows.
     JoinFirst,
     /// Start the match of the room this tab hosts.
     Start { map: String, mode: String },
+    /// Leave or close the current lobby.
+    LeaveLobby,
 }
 
 thread_local! {
@@ -353,7 +367,9 @@ pub(super) fn apply_page_actions(
             map,
             mode,
         }),
+        PageAction::UpdateLobby { map, mode } => Some(MasterMenuAction::UpdateLobby { map, mode }),
         PageAction::Start { map, mode } => Some(MasterMenuAction::StartMatch { map, mode }),
+        PageAction::LeaveLobby => Some(MasterMenuAction::LeaveLobby),
         PageAction::JoinFirst => {
             let advert = browser
                 .as_deref()
@@ -425,7 +441,131 @@ pub fn host_link_open() -> bool {
 
 /// How many guests are connected to the room service of this tab.
 pub fn guest_count() -> usize {
-    HUB.with(|hub| hub.borrow().links.iter().filter(|id| **id != HOST_LINK).count())
+    HUB.with(|hub| {
+        hub.borrow()
+            .links
+            .iter()
+            .filter(|id| **id != HOST_LINK)
+            .count()
+    })
+}
+
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Live multiplayer state as JSON for the browser page UI.
+pub fn status_json() -> String {
+    HUB.with(|hub| {
+        let hub = hub.borrow();
+        let host_link_open = hub.guest_link_open();
+        let guest_links = hub.links.iter().filter(|id| **id != HOST_LINK).count();
+        let state = hub
+            .host
+            .as_ref()
+            .and_then(|slot| slot.session.bridge_state())
+            .or_else(|| hub.join.as_ref().and_then(|slot| slot.session.bridge_state()));
+        let adverts = hub
+            .browsers
+            .iter()
+            .find_map(|slot| slot.session.browser_snapshot())
+            .map(|snap| snap.adverts)
+            .unwrap_or_default();
+
+        let (phase, error, room_json) = match state {
+            None => ("idle", None, String::from("null")),
+            Some(MasterBridgeState::Connecting { .. }) => ("connecting", None, String::from("null")),
+            Some(MasterBridgeState::Joining { .. }) => ("joining", None, String::from("null")),
+            Some(MasterBridgeState::Closed { .. }) => ("closed", None, String::from("null")),
+            Some(MasterBridgeState::Left { .. }) => ("left", None, String::from("null")),
+            Some(MasterBridgeState::Failed { error, .. }) => {
+                ("failed", Some(error.to_string()), String::from("null"))
+            }
+            Some(
+                MasterBridgeState::Hosting {
+                    name,
+                    map,
+                    mode,
+                    members,
+                    member_names,
+                    max_players,
+                    in_match,
+                    ..
+                }
+                | MasterBridgeState::Joined {
+                    name,
+                    map,
+                    mode,
+                    members,
+                    member_names,
+                    max_players,
+                    in_match,
+                    ..
+                },
+            ) => {
+                let phase = if hub.host.is_some() { "hosting" } else { "joined" };
+                let names: Vec<String> = members
+                    .iter()
+                    .filter_map(|id| member_names.get(id))
+                    .map(|n| json_escape(n))
+                    .collect();
+                let room = format!(
+                    "{{\"name\":{},\"map\":{},\"mode\":{},\"players\":{},\"maxPlayers\":{},\"inMatch\":{},\"memberNames\":[{}]}}",
+                    json_escape(&name),
+                    json_escape(&map),
+                    json_escape(&mode),
+                    members.len(),
+                    max_players,
+                    in_match,
+                    names.join(","),
+                );
+                (phase, None, room)
+            }
+        };
+
+        let adverts_json: Vec<String> = adverts
+            .iter()
+            .map(|adv| {
+                format!(
+                    "{{\"name\":{},\"map\":{},\"mode\":{},\"players\":{},\"maxPlayers\":{},\"inMatch\":{},\"locked\":{}}}",
+                    json_escape(&adv.name),
+                    json_escape(&adv.map),
+                    json_escape(&adv.mode),
+                    adv.players,
+                    adv.max_players,
+                    adv.in_match,
+                    adv.locked,
+                )
+            })
+            .collect();
+
+        let err_json = match error {
+            Some(e) => json_escape(&e),
+            None => String::from("null"),
+        };
+
+        format!(
+            "{{\"hostLinkOpen\":{host_link_open},\"guestLinks\":{guest_links},\"phase\":\"{phase}\",\"error\":{err_json},\"room\":{room_json},\"adverts\":[{}]}}",
+            adverts_json.join(","),
+        )
+    })
 }
 
 // --- the match session ---------------------------------------------------------
@@ -449,7 +589,11 @@ pub(super) fn spawn_session(
         let slot = Slot {
             session: Box::new(session),
             inbox: VecDeque::new(),
-            local_id: if is_host { LOCAL_HOST } else { HOST_LINK.into() },
+            local_id: if is_host {
+                LOCAL_HOST
+            } else {
+                HOST_LINK.into()
+            },
         };
         if is_host {
             hub.host = Some(slot);
@@ -635,6 +779,13 @@ impl MatchSession {
         if self.cancel.is_cancelled() {
             return Ok(true);
         }
+        if !is_host && !ctx.link_open {
+            return Err(TransportFault::new(
+                "transport",
+                role,
+                "connection to host closed",
+            ));
+        }
         let bootstrap = Arc::clone(&self.bootstrap);
         let map_ready = &bootstrap.host_map_ready;
         pump_local_queues(
@@ -704,7 +855,10 @@ impl MatchSession {
             self.leave_at = Some(ctx.now + limits::values().shutdown);
         }
         if self.leave_at.is_some_and(|at| ctx.now >= at) {
-            diag::warn!(Net, "web master {role} closed: host did not confirm in time");
+            diag::warn!(
+                Net,
+                "web master {role} closed: host did not confirm in time"
+            );
             return Ok(true);
         }
         while let Ok(event) = self.prepared_rx.try_recv() {
@@ -880,8 +1034,9 @@ impl MatchSession {
                 };
                 out.push((
                     Lane::Data,
-                    encode_relay(datagram)
-                        .map_err(|error| TransportFault::new("encode_relay", role, error.to_string()))?,
+                    encode_relay(datagram).map_err(|error| {
+                        TransportFault::new("encode_relay", role, error.to_string())
+                    })?,
                 ));
             }
         }
@@ -922,12 +1077,14 @@ impl MatchSession {
                 ..
             })) = decode_bootstrap(&bytes)
             {
-                let _ = self.prepared_tx.try_send(HostMatchEvent::BootstrapPrepared {
-                    match_key,
-                    member,
-                    bootstrap_id,
-                    connection_id: Some(conn.0),
-                });
+                let _ = self
+                    .prepared_tx
+                    .try_send(HostMatchEvent::BootstrapPrepared {
+                        match_key,
+                        member,
+                        bootstrap_id,
+                        connection_id: Some(conn.0),
+                    });
             }
         }
         Ok(false)
@@ -947,7 +1104,10 @@ impl MatchSession {
             RelayDatagram::ServiceToHost { member_id, payload } if is_host => (member_id, payload),
             RelayDatagram::ServiceToMember(payload) if !is_host => (MemberId([0; 16]), payload),
             other => {
-                diag::warn!(Net, "web master {role} ignored unexpected datagram {other:?}");
+                diag::warn!(
+                    Net,
+                    "web master {role} ignored unexpected datagram {other:?}"
+                );
                 return;
             }
         };
@@ -997,6 +1157,10 @@ impl Session for MatchSession {
         }
         done
     }
+
+    fn bridge_state(&self) -> Option<MasterBridgeState> {
+        self.state.try_lock().ok().map(|s| s.clone())
+    }
 }
 
 // --- the lobby list ------------------------------------------------------------
@@ -1042,6 +1206,19 @@ impl Session for BrowseSession {
     fn tick(&mut self, ctx: &TickCtx, inbox: &mut VecDeque<Msg>, out: &mut Vec<Msg>) -> bool {
         if self.cancel.is_cancelled() {
             return true;
+        }
+        if ctx.wire == Wire::Link && !ctx.link_open {
+            if self.wire == Some(Wire::Link) {
+                self.wire = None;
+                self.waiting = None;
+                self.asked_at = None;
+                inbox.clear();
+                let mut current = self.state.lock().expect("master browser state poisoned");
+                current.loading = false;
+                current.adverts.clear();
+                current.error = Some("connection to host closed".into());
+            }
+            return false;
         }
         if self.wire != Some(ctx.wire) {
             self.wire = Some(ctx.wire);
@@ -1128,9 +1305,14 @@ impl Session for BrowseSession {
             self.waiting = None;
             let mut current = self.state.lock().expect("master browser state poisoned");
             current.loading = false;
-            current.error = Some("the host did not answer: connect through the Multiplayer panel".into());
+            current.error =
+                Some("the host did not answer: connect through the Multiplayer panel".into());
         }
         false
+    }
+
+    fn browser_snapshot(&self) -> Option<MasterBrowserSnapshot> {
+        self.state.try_lock().ok().map(|s| s.clone())
     }
 }
 

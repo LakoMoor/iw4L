@@ -1,11 +1,33 @@
 Error.stackTraceLimit = 80;
 import { enableTouch, setTouchMode } from "./touch.js";
 import { Host, Guest, describePath } from "./rtc.js";
-import init, { mount_shard, run, run_map, net_open, net_close, net_message, net_tick, net_host, net_join_first, net_start, audio_tick, set_shadows, audio_pull, persist_dump, persist_load } from "./pkg/iw4l_web.js";
+import init, {
+  mount_shard,
+  mount_named_shard,
+  unmount_shard,
+  run,
+  run_map,
+  net_open,
+  net_close,
+  net_message,
+  net_tick,
+  net_host,
+  net_update_lobby,
+  net_join_first,
+  net_start,
+  net_leave,
+  net_status,
+  audio_tick,
+  set_shadows,
+  audio_pull,
+  persist_dump,
+  persist_load,
+} from "./pkg/iw4l_web.js";
 
 const GAME_DIR = "Call of Duty Modern Warfare 2";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
+
 function log(text, cls) {
   const line = document.createElement("div");
   if (cls) line.className = cls;
@@ -19,9 +41,19 @@ function log(text, cls) {
 window.addEventListener("error", (e) => log("error: " + e.message, "err"));
 window.addEventListener("unhandledrejection", (e) => log("error: " + e.reason, "err"));
 
+if (!navigator.gpu) {
+  $("gpu-warn").hidden = false;
+  log("WebGPU is unavailable in this browser.", "err");
+}
+
 const params = new URLSearchParams(location.search);
 const packUrl = params.get("pack"); // e.g. ?pack=/packout/mw2.iw4pk
 let source = null; // { slice(start, end) -> Promise<Uint8Array>, size }
+let tocParts = [];
+let mountedCommon = false;
+let mountedMap = null;
+let inMatchNow = false;
+let gameStarted = false;
 
 function fileSource(file) {
   return { size: file.size, slice: async (a, b) => new Uint8Array(await file.slice(a, b).arrayBuffer()) };
@@ -51,12 +83,49 @@ async function readToc(src) {
 }
 
 // ---- Game file: pick, drop or resume, then list the maps it holds ----
-const MAP_NAMES = { mp_rust: "Rust", mp_boneyard: "Scrapyard", mp_terminal: "Terminal", mp_favela: "Favela" };
+const MAP_NAMES = {
+  mp_afghan: "Afghan",
+  mp_boneyard: "Scrapyard",
+  mp_brecourt: "Wasteland",
+  mp_checkpoint: "Karachi",
+  mp_derail: "Derail",
+  mp_estate: "Estate",
+  mp_favela: "Favela",
+  mp_highrise: "Highrise",
+  mp_invasion: "Invasion",
+  mp_nightshift: "Skidrow",
+  mp_quarry: "Quarry",
+  mp_rundown: "Rundown",
+  mp_rust: "Rust",
+  mp_subbase: "Sub Base",
+  mp_terminal: "Terminal",
+  mp_underpass: "Underpass",
+};
+const MODE_NAMES = {
+  war: "Team Deathmatch",
+  dm: "Free-for-All",
+  dom: "Domination",
+  sd: "Search & Destroy",
+  sab: "Sabotage",
+  koth: "Headquarters",
+  dd: "Demolition",
+  ctf: "Capture the Flag",
+};
+
 const picked = (text, cls) => { $("picked").textContent = text; $("picked").className = cls || ""; };
+
+function populateMapSelects(maps, preferred) {
+  const chosen = maps.includes(preferred) ? preferred : maps[0];
+  for (const sel of [$("map"), $("mp-map")]) {
+    sel.replaceChildren(...maps.map((m) => new Option(MAP_NAMES[m] || m, m)));
+    sel.value = chosen;
+  }
+}
 
 async function useSource(src, label) {
   $("start").disabled = true;
   source = null;
+  tocParts = [];
   let parts;
   try {
     parts = await readToc(src);
@@ -70,15 +139,58 @@ async function useSource(src, label) {
     return false;
   }
   const want = params.get("map") || localStorage.getItem("iw4l.map") || $("map").value;
-  $("map").replaceChildren(...maps.map((m) => new Option(MAP_NAMES[m] || m, m)));
-  $("map").value = maps.includes(want) ? want : maps[0];
+  populateMapSelects(maps, want);
   source = src;
-  picked(label + " — " + maps.length + (maps.length === 1 ? " map" : " maps") + ", " + (src.size >= 1e9 ? (src.size / 1e9).toFixed(2) + " GB" : Math.round(src.size / 1e6) + " MB"), "ok");
+  tocParts = parts;
+  picked(
+    label + " — " + maps.length + (maps.length === 1 ? " map" : " maps") + ", " +
+    (src.size >= 1e9 ? (src.size / 1e9).toFixed(2) + " GB" : Math.round(src.size / 1e6) + " MB"),
+    "ok"
+  );
   $("resume").hidden = true;
-  $("start").disabled = false;
+  $("start").disabled = !navigator.gpu;
   return true;
 }
-$("map").addEventListener("change", () => localStorage.setItem("iw4l.map", $("map").value));
+
+$("map").addEventListener("change", () => {
+  localStorage.setItem("iw4l.map", $("map").value);
+  $("mp-map").value = $("map").value;
+});
+$("mp-map").addEventListener("change", () => {
+  localStorage.setItem("iw4l.map", $("mp-map").value);
+  $("map").value = $("mp-map").value;
+});
+if (localStorage.getItem("iw4l.mode") && $("mp-mode").querySelector(`option[value="${localStorage.getItem("iw4l.mode")}"]`)) {
+  $("mp-mode").value = localStorage.getItem("iw4l.mode");
+}
+$("mp-mode").addEventListener("change", () => localStorage.setItem("iw4l.mode", $("mp-mode").value));
+
+async function mountPart(name) {
+  const part = tocParts.find((p) => p.name === name);
+  if (!part) throw new Error("game file has no part " + name);
+  log(`reading ${name} (${Math.round(part.len / 1e6)} MB)…`);
+  const bytes = await source.slice(part.offset, part.offset + part.len);
+  log(`mounting ${name}…`);
+  const count = typeof mount_named_shard === "function"
+    ? mount_named_shard(GAME_DIR, name, bytes)
+    : mount_shard(GAME_DIR, bytes);
+  log(`${name}: ${count} files`, "ok");
+}
+
+async function ensureMapMounted(mapName) {
+  if (!mapName || !source) return;
+  if (mountedMap === mapName) return;
+  if (!tocParts.some((p) => p.name === mapName)) {
+    throw new Error(`your game file does not contain map ${mapName}`);
+  }
+  if (mountedMap && mountedMap !== mapName && !inMatchNow && typeof unmount_shard === "function") {
+    log(`releasing previous map shard (${mountedMap})…`);
+    unmount_shard(mountedMap);
+    mountedMap = null;
+  }
+  await mountPart(mapName);
+  mountedMap = mapName;
+}
 
 // The browser can keep a handle to the file (not a copy), so the next visit is one click.
 const HANDLE_DB = "iw4l-gamefile";
@@ -159,23 +271,22 @@ addEventListener("drop", async (e) => {
 });
 
 async function start() {
+  if (gameStarted) return;
   $("start").disabled = true;
   $("bar").hidden = false;
+  startAudio();
   log("loading engine…");
   await engine;
-  const parts = await readToc(source);
-  const wanted = ["common", $("map").value];
-  let done = 0;
-  for (const name of wanted) {
-    const part = parts.find((p) => p.name === name);
-    if (!part) throw new Error("game file has no part " + name);
-    log(`reading ${name} (${Math.round(part.len / 1e6)} MB)…`);
-    const bytes = await source.slice(part.offset, part.offset + part.len);
-    log(`mounting ${name}…`);
-    log(`${name}: ${mount_shard(GAME_DIR, bytes)} files`);
-    $("bar").value = ++done / wanted.length;
+  const initialMap = params.get("launch") || $("map").value;
+  if (!mountedCommon) {
+    await mountPart("common");
+    mountedCommon = true;
+    $("bar").value = 0.5;
   }
+  await ensureMapMounted(initialMap);
+  $("bar").value = 1;
   await restoreSaved();
+  gameStarted = true;
   document.body.classList.add("running");
   $("mp-slot").appendChild($("mp"));
   $("iw4l-canvas").focus();
@@ -185,7 +296,7 @@ async function start() {
   if (params.has("launch")) run_map(params.get("launch")); else run();
 }
 
-$("start").addEventListener("click", () => { startAudio(); start().catch((e) => log("error: " + e, "err")); });
+$("start").addEventListener("click", () => { startAudio(); start().catch((e) => { $("start").disabled = false; log("error: " + e, "err"); }); });
 if (packUrl) {
   urlSource(packUrl).then(async (src) => {
     if (await useSource(src, "game file from " + packUrl) && params.has("autostart")) {
@@ -195,77 +306,215 @@ if (packUrl) {
 }
 tryResume();
 
-// ---- Multiplayer: swap two codes, then the engine's lobby takes over ----
+// Fullscreen toggle
+$("fs-toggle").addEventListener("click", () => {
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+  } else {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  }
+});
+document.addEventListener("fullscreenchange", () => {
+  $("fs-toggle").textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+});
+
+// ---- Multiplayer: swap invite/answer, then live lobby controls ----
 let room = null;
+let roomRole = "none"; // "none" | "host" | "guest"
 let engineReady = false;
 const engine = init().then(() => { engineReady = true; });
 const peers = $("peers");
 const peerRow = new Map();
 
-function showPeer(id, text, ok) {
+function showPeer(id, text, cls) {
   let li = peerRow.get(id);
   if (!li) { li = document.createElement("li"); peers.appendChild(li); peerRow.set(id, li); }
   li.textContent = text;
-  li.className = ok ? "ok" : "";
+  li.className = cls || "";
 }
 
-// The engine module loads once; links can open before the game starts.
+async function copyText(btn, text) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    const prev = btn.textContent;
+    btn.textContent = "Copied!";
+    setTimeout(() => { btn.textContent = prev; }, 1400);
+  } catch {
+    log("clipboard unavailable — select and copy manually", "err");
+  }
+}
+
 const LANES = ["control", "data", "bulk"];
 
 function wire(r) {
   r.onOpen = async (id) => {
     await engine;
     net_open(id);
-    showPeer(id, "Player " + id + ": connected, checking route…", true);
+    const label = roomRole === "guest" ? "Host" : "Player " + id;
+    showPeer(id, label + ": connected, checking route…", "ok");
     const path = await r.path(id);
-    showPeer(id, "Player " + id + ": " + describePath(path), true);
+    showPeer(id, label + ": " + describePath(path), "ok");
+    refreshNetStatus();
+  };
+  r.onState = (id, state) => {
+    const label = roomRole === "guest" ? "Host" : "Player " + id;
+    if (state === "reconnecting") {
+      showPeer(id, label + ": connection interrupted, waiting to recover…", "warn-txt");
+    } else if (state === "connected") {
+      r.path(id).then((p) => showPeer(id, label + ": " + describePath(p), "ok"));
+    }
   };
   r.onMessage = (id, lane, bytes) => net_message(id, LANES.indexOf(lane), bytes);
   r.onClose = (id, why) => {
     net_close(id);
-    showPeer(id, "Player " + id + ": disconnected (" + why + ")", false);
+    const label = roomRole === "guest" ? "Host" : "Player " + id;
+    showPeer(id, label + ": disconnected (" + why + ")", "");
+    refreshNetStatus();
   };
 }
 
-// Hand the engine what arrived, send what it queued. A short timer is enough:
-// the relay is stepped here, not on a thread.
-setInterval(() => {
+// Pump audio & WebRTC relay from a Web Worker timer so background tabs are not
+// throttled to 1 Hz (important when testing two tabs or briefly alt-tabbing).
+function pumpTick() {
   if (!engineReady) return;
   audio_tick();
   const packed = net_tick();
+  if (!packed.length) return;
   const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
   for (let at = 0; at < packed.length;) {
     const member = view.getUint32(at, true), lane = packed[at + 4], len = view.getUint32(at + 5, true);
     room?.send(member, LANES[lane], packed.subarray(at + 9, at + 9 + len));
     at += 9 + len;
   }
-}, 5);
+}
+
+try {
+  const wBlob = new Blob(["setInterval(() => postMessage(0), 8);"], { type: "application/javascript" });
+  const pumpWorker = new Worker(URL.createObjectURL(wBlob));
+  pumpWorker.onmessage = pumpTick;
+} catch {
+  setInterval(pumpTick, 8);
+}
 
 let pending = null;
 async function newInvite() {
+  $("invite").value = "";
+  $("invite").placeholder = "Gathering ICE candidates…";
+  $("copy-invite-link").disabled = true;
+  $("copy-invite").disabled = true;
   const { member, code } = await room.invite();
   pending = member;
   $("invite").value = code;
   $("answer").value = "";
+  $("copy-invite-link").disabled = false;
+  $("copy-invite").disabled = false;
 }
 
 $("host-new").addEventListener("click", () => {
   room?.close();
-  room = new Host(); wire(room);
-  $("host-box").hidden = false; $("join-box").hidden = true;
+  peerRow.clear();
+  peers.replaceChildren();
+  roomRole = "host";
+  room = new Host();
+  wire(room);
+  $("host-box").hidden = false;
+  $("join-box").hidden = true;
   newInvite().catch((e) => log("error: " + e, "err"));
+  refreshNetStatus();
 });
 $("another").addEventListener("click", () => newInvite().catch((e) => log("error: " + e, "err")));
+$("copy-invite").addEventListener("click", () => copyText($("copy-invite"), $("invite").value));
+$("copy-invite-link").addEventListener("click", () => {
+  const code = $("invite").value.trim();
+  if (!code) return;
+  const url = `${location.origin}${location.pathname}#invite=${code}`;
+  copyText($("copy-invite-link"), url);
+});
 $("accept").addEventListener("click", () =>
-  room.accept(pending, $("answer").value).then(() => log("friend connecting…")).catch((e) => log("error: " + e.message, "err")));
+  room.accept(pending, $("answer").value)
+    .then(() => {
+      log("friend connecting…", "ok");
+      $("answer").value = "";
+    })
+    .catch((e) => log("error: " + e.message, "err"))
+);
+
+async function createAnswerFromInvite() {
+  const code = $("host-invite").value.trim();
+  if (!code) return;
+  $("my-answer").value = "";
+  $("my-answer").placeholder = "Gathering ICE candidates…";
+  $("copy-answer").disabled = true;
+  const answer = await room.join(code);
+  $("my-answer").value = answer;
+  $("copy-answer").disabled = false;
+  log("answer ready — send it back to the host", "ok");
+}
 
 $("join-new").addEventListener("click", () => {
   room?.close();
-  room = new Guest(); wire(room);
-  $("join-box").hidden = false; $("host-box").hidden = true;
+  peerRow.clear();
+  peers.replaceChildren();
+  roomRole = "guest";
+  room = new Guest();
+  wire(room);
+  $("join-box").hidden = false;
+  $("host-box").hidden = true;
+  refreshNetStatus();
 });
 $("make-answer").addEventListener("click", () =>
-  room.join($("host-invite").value).then((code) => { $("my-answer").value = code; }).catch((e) => log("error: " + e.message, "err")));
+  createAnswerFromInvite().catch((e) => log("error: " + e.message, "err"))
+);
+$("copy-answer").addEventListener("click", () => copyText($("copy-answer"), $("my-answer").value));
+
+// Shareable #invite=IW4L1... link auto-opens the Join flow.
+{
+  const hashInvite = location.hash.match(/IW4L1\.[A-Za-z0-9_-]+/);
+  if (hashInvite) {
+    $("mp").open = true;
+    roomRole = "guest";
+    room = new Guest();
+    wire(room);
+    $("join-box").hidden = false;
+    $("host-box").hidden = true;
+    $("host-invite").value = hashInvite[0];
+    createAnswerFromInvite().catch((e) => log("invite error: " + e.message, "err"));
+  }
+}
+
+// TURN relay configuration in localStorage
+{
+  try {
+    const saved = JSON.parse(localStorage.getItem("iw4l.turn") || "null");
+    if (saved) {
+      $("turn-url").value = Array.isArray(saved.urls) ? saved.urls.join(",") : (saved.urls || "");
+      $("turn-user").value = saved.username || "";
+      $("turn-pass").value = saved.credential || "";
+    }
+  } catch {}
+  $("turn-save").addEventListener("click", () => {
+    const urls = $("turn-url").value.trim();
+    if (!urls) {
+      localStorage.removeItem("iw4l.turn");
+      $("turn-msg").textContent = "Cleared.";
+      return;
+    }
+    localStorage.setItem("iw4l.turn", JSON.stringify({
+      urls,
+      username: $("turn-user").value.trim(),
+      credential: $("turn-pass").value,
+    }));
+    $("turn-msg").textContent = "Saved. Click Host/Join again to apply.";
+  });
+  $("turn-clear").addEventListener("click", () => {
+    localStorage.removeItem("iw4l.turn");
+    $("turn-url").value = "";
+    $("turn-user").value = "";
+    $("turn-pass").value = "";
+    $("turn-msg").textContent = "Cleared.";
+  });
+}
 
 // Diagnostic: start the engine with no game files to see how far it gets.
 if (params.has("bare")) {
@@ -284,14 +533,17 @@ if (params.has("rtctest")) {
     const t0 = performance.now();
     const seen = new Set();
     const enc = new TextEncoder(), dec = new TextDecoder();
-    host.onMessage = (id, lane, b) => { seen.add("host<-" + lane + ":" + dec.decode(b)); if (lane === "bulk") seen.add(dec.decode(b) === "sum:" + sum(blob) ? "bulk-ok" : "bulk-bad"); log("host got " + lane + " " + dec.decode(b)); };
-    guest.onMessage = (id, lane, b) => { log("guest got " + lane + " " + dec.decode(b)); guest.send(0, lane, enc.encode("pong")); };
-    // A 300 KB blob across the reliable lane exercises the chunking.
     const blob = new Uint8Array(300000).map((_, i) => (i * 31) & 255);
     const sum = (b) => b.reduce((n, x) => (n * 33 + x) >>> 0, 5381);
+    host.onMessage = (id, lane, b) => {
+      seen.add("host<-" + lane + ":" + dec.decode(b));
+      if (lane === "bulk") seen.add(dec.decode(b) === "sum:" + sum(blob) ? "bulk-ok" : "bulk-bad");
+      log("host got " + lane + " " + dec.decode(b));
+    };
     guest.onMessage = (id, lane, b) => {
       if (b.length === blob.length) { guest.send(0, "bulk", enc.encode("sum:" + sum(b))); return; }
-      log("guest got " + lane + " " + dec.decode(b)); guest.send(0, lane, enc.encode("pong"));
+      log("guest got " + lane + " " + dec.decode(b));
+      guest.send(0, lane, enc.encode("pong"));
     };
     host.onOpen = async (id) => {
       host.send(id, "bulk", blob);
@@ -315,11 +567,165 @@ $("mp-toggle").addEventListener("click", () => {
   $("mp").open = true;
 });
 
-// The same actions as the in-game menu, for when the controls are awkward.
-const matchMap = () => params.get("launch") || $("map").value;
-$("eng-host").addEventListener("click", () => { net_host(matchMap(), "dm"); log("opening a room…"); });
-$("eng-join").addEventListener("click", () => { net_join_first(); log("joining the host's room…"); });
-$("eng-start").addEventListener("click", () => { net_start(matchMap(), "dm"); log("starting the match…"); });
+// Lobby / Match actions with automatic map shard mounting
+const matchMap = () => $("mp-map").value || params.get("launch") || $("map").value;
+const matchMode = () => $("mp-mode").value || "war";
+
+$("eng-host").addEventListener("click", async () => {
+  try {
+    const map = matchMap(), mode = matchMode();
+    await ensureMapMounted(map);
+    net_host(map, mode);
+    log(`opening room on ${MAP_NAMES[map] || map} (${MODE_NAMES[mode] || mode})…`, "ok");
+  } catch (e) { log("error: " + e.message, "err"); }
+});
+
+$("eng-update").addEventListener("click", async () => {
+  try {
+    const map = matchMap(), mode = matchMode();
+    await ensureMapMounted(map);
+    net_update_lobby(map, mode);
+    log(`updating lobby to ${MAP_NAMES[map] || map} (${MODE_NAMES[mode] || mode})…`, "ok");
+  } catch (e) { log("error: " + e.message, "err"); }
+});
+
+$("eng-join").addEventListener("click", async () => {
+  try {
+    const st = engineReady && typeof net_status === "function" ? JSON.parse(net_status()) : null;
+    const first = st?.adverts?.[0];
+    if (first?.map) await ensureMapMounted(first.map);
+    net_join_first();
+    log("joining the host's room…", "ok");
+  } catch (e) { log("error: " + e.message, "err"); }
+});
+
+$("eng-start").addEventListener("click", async () => {
+  try {
+    const map = matchMap(), mode = matchMode();
+    await ensureMapMounted(map);
+    net_start(map, mode);
+    log(`starting match on ${MAP_NAMES[map] || map} (${MODE_NAMES[mode] || mode})…`, "ok");
+  } catch (e) { log("error: " + e.message, "err"); }
+});
+
+$("eng-leave").addEventListener("click", () => {
+  if (typeof net_leave === "function") {
+    net_leave();
+    log("leaving room…");
+  }
+});
+
+let lastRoomsKey = "";
+let autoMountInFlight = null;
+function refreshNetStatus() {
+  if (!engineReady || typeof net_status !== "function") return;
+  let st;
+  try { st = JSON.parse(net_status()); } catch { return; }
+
+  inMatchNow = Boolean(st.room?.inMatch);
+  if (st.phase === "joined" && st.room?.map && st.room.map !== mountedMap && !inMatchNow && !autoMountInFlight) {
+    const targetMap = st.room.map;
+    autoMountInFlight = ensureMapMounted(targetMap)
+      .catch((e) => log("map sync error: " + e.message, "err"))
+      .finally(() => { autoMountInFlight = null; });
+  }
+  const statusEl = $("mp-status");
+  const isHosting = st.phase === "hosting";
+  const isJoined = st.phase === "joined";
+  const active = isHosting || isJoined;
+
+  $("eng-host").hidden = isHosting || isJoined || roomRole === "guest";
+  $("eng-update").hidden = !isHosting || inMatchNow;
+  $("eng-start").hidden = !isHosting || inMatchNow;
+  $("eng-join").hidden = isHosting || isJoined || !st.hostLinkOpen;
+  $("eng-leave").hidden = !active;
+
+  // HUD badge
+  const peerCount = st.room ? st.room.players : (st.guestLinks + (st.hostLinkOpen ? 1 : 0));
+  $("mp-toggle").textContent = peerCount > 0 ? `Multiplayer (${peerCount})` : "Multiplayer";
+
+  if (isHosting && st.room) {
+    const mName = MAP_NAMES[st.room.map] || st.room.map;
+    const gName = MODE_NAMES[st.room.mode] || st.room.mode;
+    const who = (st.room.memberNames || []).filter(Boolean).join(", ");
+    statusEl.className = "ok";
+    statusEl.innerHTML = "";
+    statusEl.append(document.createTextNode(
+      `${st.room.inMatch ? "In match" : "Hosting lobby"} · ${mName} · ${gName} · ${st.room.players}/${st.room.maxPlayers}`
+    ));
+    if (who) {
+      const sub = document.createElement("span");
+      sub.className = "sub";
+      sub.textContent = "Players: " + who;
+      statusEl.append(sub);
+    }
+  } else if (isJoined && st.room) {
+    const mName = MAP_NAMES[st.room.map] || st.room.map;
+    const gName = MODE_NAMES[st.room.mode] || st.room.mode;
+    const who = (st.room.memberNames || []).filter(Boolean).join(", ");
+    statusEl.className = "ok";
+    statusEl.innerHTML = "";
+    statusEl.append(document.createTextNode(
+      `${st.room.inMatch ? "In match" : "In host's lobby"} · ${mName} · ${gName} · ${st.room.players}/${st.room.maxPlayers}`
+    ));
+    if (who) {
+      const sub = document.createElement("span");
+      sub.className = "sub";
+      sub.textContent = "Players: " + who;
+      statusEl.append(sub);
+    }
+  } else if (st.phase === "failed") {
+    statusEl.className = "bad";
+    statusEl.textContent = "Multiplayer error: " + (st.error || "connection failed");
+  } else if (st.phase === "connecting" || st.phase === "joining") {
+    statusEl.className = "";
+    statusEl.textContent = st.phase === "joining" ? "Joining host's room…" : "Opening room…";
+  } else if (st.hostLinkOpen) {
+    statusEl.className = "ok";
+    statusEl.textContent = st.adverts?.length
+      ? `Connected to host · ${st.adverts.length} room available`
+      : "Connected to host · waiting for host to open a room…";
+  } else if (st.guestLinks > 0) {
+    statusEl.className = "ok";
+    statusEl.textContent = `${st.guestLinks} friend${st.guestLinks === 1 ? "" : "s"} connected · click Open room to start a lobby`;
+  } else {
+    statusEl.className = "";
+    statusEl.textContent = "Not connected. Host a match or join a friend below.";
+  }
+
+  // Render live room list for guests
+  const adverts = st.adverts || [];
+  const roomsKey = JSON.stringify(adverts) + "|" + active;
+  if (roomsKey !== lastRoomsKey) {
+    lastRoomsKey = roomsKey;
+    const ul = $("rooms");
+    ul.replaceChildren();
+    if (!active && st.hostLinkOpen && adverts.length) {
+      for (const adv of adverts) {
+        const li = document.createElement("li");
+        const span = document.createElement("span");
+        const mName = MAP_NAMES[adv.map] || adv.map;
+        const gName = MODE_NAMES[adv.mode] || adv.mode;
+        span.textContent = `${adv.name || "Host room"} · ${mName} · ${gName} (${adv.players}/${adv.maxPlayers}${adv.inMatch ? " · Live" : ""})`;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn sm";
+        btn.textContent = "Join";
+        btn.onclick = async () => {
+          try {
+            if (adv.map) await ensureMapMounted(adv.map);
+            net_join_first();
+            log(`joining ${mName}…`, "ok");
+          } catch (e) { log("error: " + e.message, "err"); }
+        };
+        li.append(span, btn);
+        ul.append(li);
+      }
+    }
+  }
+}
+
+setInterval(refreshNetStatus, 250);
 
 // Sound: the engine mixes in wasm; a Web Audio node pulls from it. Created from
 // the Start click so the browser lets it play.
@@ -327,7 +733,7 @@ let audioCtx = null;
 export function startAudio() {
   if (audioCtx) return;
   try {
-    audioCtx = new AudioContext({ latencyHint: 'interactive' });
+    audioCtx = new AudioContext({ latencyHint: "interactive" });
     const node = audioCtx.createScriptProcessor(2048, 0, 2);
     node.onaudioprocess = (e) => {
       if (!engineReady) return;
@@ -335,15 +741,19 @@ export function startAudio() {
       const pcm = audio_pull(frames, audioCtx.sampleRate);
       const l = e.outputBuffer.getChannelData(0), r = e.outputBuffer.getChannelData(1);
       let peak = 0;
-      for (let i = 0; i < frames; i++) { l[i] = pcm[i * 2]; r[i] = pcm[i * 2 + 1]; peak = Math.max(peak, Math.abs(l[i]), Math.abs(r[i])); }
+      for (let i = 0; i < frames; i++) {
+        l[i] = pcm[i * 2];
+        r[i] = pcm[i * 2 + 1];
+        peak = Math.max(peak, Math.abs(l[i]), Math.abs(r[i]));
+      }
       const stat = (window.__audio ||= { blocks: 0, peak: 0, state: "" });
       stat.blocks++; stat.peak = Math.max(stat.peak, peak); stat.state = audioCtx.state;
     };
     node.connect(audioCtx.destination);
-    const resume = () => audioCtx.state !== 'running' && audioCtx.resume();
-    addEventListener('pointerdown', resume);
-    addEventListener('keydown', resume);
-  } catch (e) { console.warn('audio unavailable', e); }
+    const resume = () => audioCtx.state !== "running" && audioCtx.resume();
+    addEventListener("pointerdown", resume);
+    addEventListener("keydown", resume);
+  } catch (e) { console.warn("audio unavailable", e); }
 }
 
 // Touch layout follows the match: sticks while playing, pointer while a menu is up.
@@ -360,9 +770,35 @@ export function startAudio() {
   };
 }
 
-// Settings, class loadouts and the player profile live in the engine's memory
+// Settings, class loadouts, profile and progression live in the engine's memory
 // filesystem; keep them in IndexedDB so they survive a reload.
+// If two tabs open in the same browser, the second tab gets an isolated account
+// so local multi-tab multiplayer does not collide on AccountId.
 const DB_NAME = "iw4l", STORE = "files";
+let persistPrefix = params.get("profile") ? params.get("profile") + "::" : "";
+let isolatedTab = false;
+
+async function detectMultiTab() {
+  if (persistPrefix || typeof BroadcastChannel === "undefined") return;
+  const tabId = Math.random().toString(36).slice(2);
+  const bc = new BroadcastChannel("iw4l-tab-lock");
+  let otherActive = false;
+  bc.onmessage = (e) => {
+    if (e.data?.type === "ping" && e.data.from !== tabId && !isolatedTab) {
+      bc.postMessage({ type: "busy", to: e.data.from });
+    } else if (e.data?.type === "busy" && e.data.to === tabId) {
+      otherActive = true;
+    }
+  };
+  bc.postMessage({ type: "ping", from: tabId });
+  await new Promise((r) => setTimeout(r, 120));
+  if (otherActive) {
+    isolatedTab = true;
+    persistPrefix = "tab-" + tabId + "::";
+    log("another IW4L tab is open: using an isolated guest account for this tab");
+  }
+}
+
 function db() {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open(DB_NAME, 1);
@@ -371,7 +807,10 @@ function db() {
     open.onerror = () => reject(open.error);
   });
 }
+
 async function restoreSaved() {
+  await detectMultiTab();
+  if (isolatedTab) return; // fresh account for second tab in same browser
   try {
     const d = await db();
     const all = await new Promise((resolve, reject) => {
@@ -380,13 +819,25 @@ async function restoreSaved() {
       vals.onsuccess = () => resolve(keys.result.map((k, i) => [k, vals.result[i]]));
       vals.onerror = () => reject(vals.error);
     });
-    for (const [path, bytes] of all) persist_load(path, bytes);
-    if (all.length) log("restored " + all.length + " saved setting file(s)");
+    let restored = 0;
+    for (const [key, bytes] of all) {
+      if (persistPrefix) {
+        if (!String(key).startsWith(persistPrefix)) continue;
+        persist_load(String(key).slice(persistPrefix.length), bytes);
+        restored++;
+      } else {
+        if (String(key).includes("::")) continue;
+        persist_load(String(key), bytes);
+        restored++;
+      }
+    }
+    if (restored) log("restored " + restored + " saved profile/setting file(s)");
   } catch (e) { console.warn("saved settings unavailable", e); }
 }
+
 let savedDigest = "";
 async function saveChanged() {
-  if (!engineReady) return;
+  if (!engineReady || isolatedTab) return;
   const packed = persist_dump();
   const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
   const files = [];
@@ -403,8 +854,18 @@ async function saveChanged() {
   try {
     const d = await db();
     const tx = d.transaction(STORE, "readwrite");
-    for (const [path, bytes] of files) tx.objectStore(STORE).put(bytes, path);
+    for (const [path, bytes] of files) tx.objectStore(STORE).put(bytes, persistPrefix + path);
   } catch (e) { console.warn("could not save settings", e); }
 }
+
 setInterval(() => saveChanged().catch(() => {}), 5000);
-window.__saved = async () => { const d = await db(); return await new Promise((r) => { const q = d.transaction(STORE).objectStore(STORE).getAllKeys(); q.onsuccess = () => r(q.result); }); };
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveChanged().catch(() => {}); });
+addEventListener("pagehide", () => saveChanged().catch(() => {}));
+
+window.__saved = async () => {
+  const d = await db();
+  return await new Promise((r) => {
+    const q = d.transaction(STORE).objectStore(STORE).getAllKeys();
+    q.onsuccess = () => r(q.result);
+  });
+};
