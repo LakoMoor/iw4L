@@ -86,7 +86,7 @@ pub(crate) fn load_profile(
     profile.loaded = true;
     profile.selection = selection;
     let path = identity.artifacts.join("profile/barracks.txt");
-    match std::fs::read_to_string(&path) {
+    match vfs::read_to_string(&path) {
         Ok(text) => {
             let mut fields = text.split_whitespace();
             let header = fields.next();
@@ -146,15 +146,22 @@ pub(crate) fn save_profile(catalog: Res<MenuCatalog>, mut profile: ResMut<Barrac
         killstreaks: [a, b, c],
     } = profile.selection;
     let contents = format!("iw4l-barracks-1\n{title} {emblem} {a} {b} {c}\n");
-    let pending = path.with_extension(format!("{}.tmp", (if cfg!(target_arch = "wasm32") { 0_u32 } else { std::process::id() })));
+    let pending = path.with_extension(format!(
+        "{}.tmp",
+        (if cfg!(target_arch = "wasm32") {
+            0_u32
+        } else {
+            std::process::id()
+        })
+    ));
     let result = (|| -> std::io::Result<()> {
         use std::io::Write;
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        let mut file = std::fs::File::create(&pending)?;
+        vfs::create_dir_all(path.parent().unwrap())?;
+        let mut file = vfs::File::create(&pending)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&pending, &path)
+        vfs::rename(&pending, &path)
     })();
     match result {
         Ok(()) => {
@@ -162,7 +169,7 @@ pub(crate) fn save_profile(catalog: Res<MenuCatalog>, mut profile: ResMut<Barrac
             profile.retry_at = None;
         }
         Err(error) => {
-            let _ = std::fs::remove_file(pending);
+            let _ = vfs::remove_file(pending);
             profile.retry_at = Some(web_time::Instant::now() + std::time::Duration::from_secs(5));
             diag::warn!(Ui, "barracks: cannot write {}: {error}", path.display());
         }

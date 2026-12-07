@@ -81,6 +81,7 @@ pub async fn load_prepared_match(
     let MatchLoadOutcome::Ready(mut prepared) = outcome else {
         return outcome;
     };
+    #[cfg(not(target_arch = "wasm32"))]
     if let (Some(zone), Some(common)) = (stamp, common) {
         let keeping = web_time::Instant::now();
         let resident = prepared.clone();
@@ -98,6 +99,8 @@ pub async fn load_prepared_match(
             prepared: resident,
         });
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (stamp, common);
     prepared.report.extend(progress.timing_report());
     MatchLoadOutcome::Ready(prepared)
 }
