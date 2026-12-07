@@ -69,6 +69,7 @@ function setAds(on, btnEl) {
   if (adsActive === on) return;
   adsActive = on;
   btnEl?.classList.toggle("on", on);
+  document.getElementById("crosshair")?.classList.toggle("ads", on);
   pointer(on ? "pointerdown" : "pointerup", innerWidth / 2, innerHeight / 2, on ? 2 : 0, { button: 2 });
 }
 

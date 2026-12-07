@@ -22,6 +22,13 @@ const SHADER_PATH: &str = "embedded://render_gpu/drawsurf/floatz.wesl";
 
 const PARAMS_SIZE: u64 = 16;
 
+// WebGPU core guarantees R16Float is both renderable and filterable; R32Float
+// is unfilterable without float32-filterable and breaks the DOF post-FX bind group.
+#[cfg(target_arch = "wasm32")]
+const FLOATZ_FORMAT: TextureFormat = TextureFormat::R16Float;
+#[cfg(not(target_arch = "wasm32"))]
+const FLOATZ_FORMAT: TextureFormat = TextureFormat::R32Float;
+
 struct ExactFloatZGpu {
     _texture: Texture,
     view: TextureView,
@@ -86,7 +93,7 @@ impl SpecializedRenderPipeline for ExactFloatZResolve {
                 constants: Vec::new(),
                 entry_point: Some("fs_floatz".into()),
                 targets: vec![Some(ColorTargetState {
-                    format: TextureFormat::R32Float,
+                    format: FLOATZ_FORMAT,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -163,7 +170,7 @@ pub(super) fn ensure_target(
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: TextureFormat::R32Float,
+            format: FLOATZ_FORMAT,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });

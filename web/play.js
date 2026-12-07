@@ -57,21 +57,79 @@ let inMatchNow = false;
 let gameStarted = false;
 
 function fileSource(file) {
-  return { size: file.size, slice: async (a, b) => new Uint8Array(await file.slice(a, b).arrayBuffer()) };
+  return {
+    kind: "file",
+    size: file.size,
+    slice: async (a, b) => new Uint8Array(await file.slice(a, b).arrayBuffer()),
+  };
 }
 
 async function urlSource(url) {
   const head = await fetch(url, { headers: { Range: "bytes=0-0" } });
+  if (!head.ok && head.status !== 206) throw new Error("HTTP " + head.status);
   const size = Number((head.headers.get("Content-Range") || "").split("/")[1]);
   if (!size) throw new Error("server does not support HTTP Range requests");
   return {
+    kind: "url",
+    url,
     size,
-    slice: async (a, b) => {
+    slice: async (a, b, onProgress) => {
       const res = await fetch(url, { headers: { Range: `bytes=${a}-${b - 1}` } });
       if (res.status !== 206) throw new Error("range fetch failed: HTTP " + res.status);
-      return new Uint8Array(await res.arrayBuffer());
+      const total = b - a;
+      if (!onProgress || !res.body) {
+        return new Uint8Array(await res.arrayBuffer());
+      }
+      const reader = res.body.getReader();
+      const out = new Uint8Array(total);
+      let at = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        out.set(value, at);
+        at += value.length;
+        onProgress(at, total);
+      }
+      return out;
     },
   };
+}
+
+// OPFS cache for downloaded shards so players only download each shard once.
+async function cacheDir() {
+  if (!navigator.storage?.getDirectory) return null;
+  try {
+    const root = await navigator.storage.getDirectory();
+    return await root.getDirectoryHandle("iw4l-pack-cache", { create: true });
+  } catch {
+    return null;
+  }
+}
+
+async function readCachedShard(key, expectedLen) {
+  const dir = await cacheDir();
+  if (!dir) return null;
+  try {
+    const fh = await dir.getFileHandle(key);
+    const file = await fh.getFile();
+    if (file.size !== expectedLen) return null;
+    return new Uint8Array(await file.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedShard(key, bytes) {
+  const dir = await cacheDir();
+  if (!dir) return;
+  try {
+    const fh = await dir.getFileHandle(key, { create: true });
+    const w = await fh.createWritable();
+    await w.write(bytes);
+    await w.close();
+  } catch {
+    // Quota exceeded or unsupported — continue without failing.
+  }
 }
 
 // The game file is shard bytes back to back, then a JSON table, its length and a magic.
@@ -166,11 +224,35 @@ if (localStorage.getItem("iw4l.mode") && $("mp-mode").querySelector(`option[valu
 }
 $("mp-mode").addEventListener("change", () => localStorage.setItem("iw4l.mode", $("mp-mode").value));
 
-async function mountPart(name) {
+async function mountPart(name, barBase = 0, barSpan = 1) {
   const part = tocParts.find((p) => p.name === name);
   if (!part) throw new Error("game file has no part " + name);
-  log(`reading ${name} (${Math.round(part.len / 1e6)} MB)…`);
-  const bytes = await source.slice(part.offset, part.offset + part.len);
+  const mb = Math.round(part.len / 1e6);
+  const cacheKey = `${name}-${part.len}.shard`;
+  let bytes = null;
+  if (source.kind === "url") {
+    bytes = await readCachedShard(cacheKey, part.len);
+    if (bytes) {
+      log(`loaded ${name} (${mb} MB) from browser cache`, "ok");
+      $("bar").value = barBase + barSpan;
+    }
+  }
+  if (!bytes) {
+    log(`${source.kind === "url" ? "downloading" : "reading"} ${name} (${mb} MB)…`);
+    let lastPct = -1;
+    bytes = await source.slice(part.offset, part.offset + part.len, (done, total) => {
+      const frac = done / total;
+      $("bar").value = barBase + barSpan * frac;
+      const pct = Math.floor(frac * 10) * 10;
+      if (pct > lastPct && pct > 0 && pct < 100) {
+        lastPct = pct;
+        log(`downloading ${name}: ${Math.round(done / 1e6)} / ${mb} MB (${pct}%)`);
+      }
+    });
+    if (source.kind === "url") {
+      writeCachedShard(cacheKey, bytes);
+    }
+  }
   log(`mounting ${name}…`);
   const count = typeof mount_named_shard === "function"
     ? mount_named_shard(GAME_DIR, name, bytes)
@@ -178,7 +260,7 @@ async function mountPart(name) {
   log(`${name}: ${count} files`, "ok");
 }
 
-async function ensureMapMounted(mapName) {
+async function ensureMapMounted(mapName, barBase = 0, barSpan = 1) {
   if (!mapName || !source) return;
   if (mountedMap === mapName) return;
   if (!tocParts.some((p) => p.name === mapName)) {
@@ -189,7 +271,7 @@ async function ensureMapMounted(mapName) {
     unmount_shard(mountedMap);
     mountedMap = null;
   }
-  await mountPart(mapName);
+  await mountPart(mapName, barBase, barSpan);
   mountedMap = mapName;
 }
 
@@ -280,11 +362,11 @@ async function start() {
   await engine;
   const initialMap = params.get("launch") || $("map").value;
   if (!mountedCommon) {
-    await mountPart("common");
+    await mountPart("common", 0, 0.7);
     mountedCommon = true;
-    $("bar").value = 0.5;
+    $("bar").value = 0.7;
   }
-  await ensureMapMounted(initialMap);
+  await ensureMapMounted(initialMap, 0.7, 0.3);
   $("bar").value = 1;
   await restoreSaved();
   gameStarted = true;
@@ -298,14 +380,50 @@ async function start() {
 }
 
 $("start").addEventListener("click", () => { startAudio(); start().catch((e) => { $("start").disabled = false; log("error: " + e, "err"); }); });
-if (packUrl) {
-  urlSource(packUrl).then(async (src) => {
-    if (await useSource(src, "game file from " + packUrl) && params.has("autostart")) {
-      start().catch((e) => log("error: " + e, "err"));
-    }
-  }).catch((e) => log("error: " + e, "err"));
+async function loadFromPackUrl(url, remember = false) {
+  picked("connecting to " + url + "…");
+  const src = await urlSource(url);
+  const ok = await useSource(src, "game pack (" + url + ")");
+  if (ok && remember) localStorage.setItem("iw4l.packUrl", url);
+  return ok;
 }
-tryResume();
+
+$("load-url").addEventListener("click", () => {
+  const url = $("pack-url").value.trim();
+  if (!url) return;
+  loadFromPackUrl(url, true).catch((e) => {
+    picked("URL error: " + e.message, "bad");
+    log("URL load failed: " + e.message, "err");
+  });
+});
+
+(async () => {
+  const savedUrl = localStorage.getItem("iw4l.packUrl") || "";
+  if (savedUrl) $("pack-url").value = savedUrl;
+  const isLocal = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+  const candidates = [
+    packUrl,
+    globalThis.IW4L_PACK_URL,
+    savedUrl,
+    isLocal ? "/packout/mw2.iw4pk" : "./mw2.iw4pk",
+  ].filter(Boolean);
+
+  for (const url of candidates) {
+    try {
+      if (await loadFromPackUrl(url, false)) {
+        $("pack-url").value = url;
+        if (params.has("autostart")) {
+          start().catch((e) => log("error: " + e, "err"));
+        }
+        return;
+      }
+    } catch {
+      // Try next candidate silently.
+    }
+  }
+  picked("no file selected — choose a local .iw4pk or paste a direct URL");
+  tryResume();
+})();
 
 // Fullscreen & Controls toggles
 $("fs-toggle").addEventListener("click", () => {
@@ -344,12 +462,14 @@ function updateAimBanner() {
   const locked = document.pointerLockElement === canvas;
   const panelOpen = $("mp-slot").classList.contains("open") || $("ctrl-slot").classList.contains("open");
   $("aim-banner").classList.toggle("show", Boolean(want && !locked && !panelOpen));
+  $("crosshair").classList.toggle("show", Boolean(want && !panelOpen));
   if (!want && locked) {
     document.exitPointerLock?.();
   }
   if (want !== lastWantedLock) {
     lastWantedLock = want;
     setTouchMode(want ? "game" : "menu");
+    if (!want) $("crosshair").classList.remove("ads");
   }
 }
 
@@ -357,12 +477,16 @@ canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener("auxclick", (e) => e.preventDefault());
 canvas.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "touch") return;
+  if (e.button === 2) $("crosshair").classList.add("ads");
   canvas.focus();
   $("mp-slot").classList.remove("open");
   $("ctrl-slot").classList.remove("open");
   if (gameStarted && engineReady && typeof want_pointer_lock === "function" && want_pointer_lock()) {
     requestRawPointerLock();
   }
+});
+window.addEventListener("pointerup", (e) => {
+  if (e.pointerType !== "touch" && e.button === 2) $("crosshair").classList.remove("ads");
 });
 $("aim-resume").addEventListener("click", () => {
   canvas.focus();
