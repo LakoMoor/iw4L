@@ -623,6 +623,14 @@ fn publish_client_action_input(
 /// a `Locked` label over a pointer nothing is holding, and on a compositor that
 /// only reports relative motion to a held pointer the view stops turning while
 /// every key, and the console, still work.
+static WANT_POINTER_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether gameplay currently wants the pointer locked (used by the browser page
+/// to request/release Pointer Lock inside genuine user gestures).
+pub fn want_pointer_lock() -> bool {
+    WANT_POINTER_LOCK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn sync_cursor_grab(
     free_pointer: Res<frame::UiPointerFree>,
     console: Res<ConsoleState>,
@@ -648,25 +656,34 @@ fn sync_cursor_grab(
         && !chat.as_ref().is_some_and(|chat| chat.open)
         && !menu_open
         && !free_pointer.0;
-    let Ok(mut cursor) = windows.single_mut() else {
-        return;
-    };
-    let want = if grab {
-        CursorGrabMode::Locked
-    } else {
-        CursorGrabMode::None
-    };
-    if returned && want != CursorGrabMode::None && cursor.grab_mode == want {
-        // Drop it visibly held but actually loose, and re-take it next frame.
-        // The cursor stays hidden across the gap, so the player sees nothing.
-        cursor.grab_mode = CursorGrabMode::None;
+    WANT_POINTER_LOCK.store(grab, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (returned, &mut windows);
         return;
     }
-    if cursor.grab_mode != want {
-        cursor.grab_mode = want;
-        cursor.visible = want == CursorGrabMode::None;
-        let grab_label = if grab { "locked" } else { "none" };
-        diag::event!(Input, Debug, "cursor", "cursor grab={grab_label}");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Ok(mut cursor) = windows.single_mut() else {
+            return;
+        };
+        let want = if grab {
+            CursorGrabMode::Locked
+        } else {
+            CursorGrabMode::None
+        };
+        if returned && want != CursorGrabMode::None && cursor.grab_mode == want {
+            // Drop it visibly held but actually loose, and re-take it next frame.
+            // The cursor stays hidden across the gap, so the player sees nothing.
+            cursor.grab_mode = CursorGrabMode::None;
+            return;
+        }
+        if cursor.grab_mode != want {
+            cursor.grab_mode = want;
+            cursor.visible = want == CursorGrabMode::None;
+            let grab_label = if grab { "locked" } else { "none" };
+            diag::event!(Input, Debug, "cursor", "cursor grab={grab_label}");
+        }
     }
 }
 
@@ -2237,7 +2254,11 @@ fn dispatch_console_command(
             );
             let line = format!(
                 "benchmark-mark: pid={} seq={} ns={ns} label={label}{rss}{heap}{facts}",
-                (if cfg!(target_arch = "wasm32") { 0_u32 } else { std::process::id() }),
+                (if cfg!(target_arch = "wasm32") {
+                    0_u32
+                } else {
+                    std::process::id()
+                }),
                 *mark_sequence
             );
             perf::benchmark_mark(label, *mark_sequence, ns as u64);

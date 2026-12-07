@@ -17,6 +17,7 @@ import init, {
   net_start,
   net_leave,
   net_status,
+  want_pointer_lock,
   audio_tick,
   set_shadows,
   audio_pull,
@@ -306,7 +307,7 @@ if (packUrl) {
 }
 tryResume();
 
-// Fullscreen toggle
+// Fullscreen & Controls toggles
 $("fs-toggle").addEventListener("click", () => {
   if (document.fullscreenElement) {
     document.exitFullscreen?.().catch(() => {});
@@ -316,6 +317,79 @@ $("fs-toggle").addEventListener("click", () => {
 });
 document.addEventListener("fullscreenchange", () => {
   $("fs-toggle").textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+});
+$("ctrl-toggle").addEventListener("click", () => {
+  $("mp-slot").classList.remove("open");
+  $("ctrl-slot").classList.toggle("open");
+});
+
+// ---- Browser FPS controls: raw Pointer Lock, right-click ADS, key hygiene ----
+const canvas = $("iw4l-canvas");
+let lastWantedLock = false;
+
+function requestRawPointerLock() {
+  if (document.pointerLockElement === canvas) return;
+  try {
+    const p = canvas.requestPointerLock?.({ unadjustedMovement: true });
+    if (p && typeof p.catch === "function") {
+      p.catch(() => { try { canvas.requestPointerLock?.(); } catch {} });
+    }
+  } catch {
+    try { canvas.requestPointerLock?.(); } catch {}
+  }
+}
+
+function updateAimBanner() {
+  const want = gameStarted && engineReady && typeof want_pointer_lock === "function" && want_pointer_lock();
+  const locked = document.pointerLockElement === canvas;
+  const panelOpen = $("mp-slot").classList.contains("open") || $("ctrl-slot").classList.contains("open");
+  $("aim-banner").classList.toggle("show", Boolean(want && !locked && !panelOpen));
+  if (!want && locked) {
+    document.exitPointerLock?.();
+  }
+  if (want !== lastWantedLock) {
+    lastWantedLock = want;
+    setTouchMode(want ? "game" : "menu");
+  }
+}
+
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("auxclick", (e) => e.preventDefault());
+canvas.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "touch") return;
+  canvas.focus();
+  $("mp-slot").classList.remove("open");
+  $("ctrl-slot").classList.remove("open");
+  if (gameStarted && engineReady && typeof want_pointer_lock === "function" && want_pointer_lock()) {
+    requestRawPointerLock();
+  }
+});
+$("aim-resume").addEventListener("click", () => {
+  canvas.focus();
+  requestRawPointerLock();
+});
+$("aim-pause").addEventListener("click", () => {
+  canvas.focus();
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", key: "Escape", bubbles: true, cancelable: true }));
+  setTimeout(() => {
+    canvas.dispatchEvent(new KeyboardEvent("keyup", { code: "Escape", key: "Escape", bubbles: true, cancelable: true }));
+  }, 50);
+});
+document.addEventListener("pointerlockchange", updateAimBanner);
+document.addEventListener("pointerlockerror", updateAimBanner);
+
+// Keep browser defaults (Tab focus ring, Space scroll, Alt menu, side buttons) from
+// stealing focus while the player is in the game.
+window.addEventListener("keydown", (e) => {
+  if (!gameStarted) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (e.code === "Tab" || e.code === "Space" || e.code === "AltLeft" || e.code === "AltRight" || e.code.startsWith("Arrow")) {
+    e.preventDefault();
+  }
+}, { capture: true });
+window.addEventListener("mouseup", (e) => {
+  if (gameStarted && (e.button === 3 || e.button === 4)) e.preventDefault();
 });
 
 // ---- Multiplayer: swap invite/answer, then live lobby controls ----
@@ -563,8 +637,10 @@ if (params.has("rtctest")) {
 }
 
 $("mp-toggle").addEventListener("click", () => {
+  $("ctrl-slot").classList.remove("open");
   $("mp-slot").classList.toggle("open");
   $("mp").open = true;
+  updateAimBanner();
 });
 
 // Lobby / Match actions with automatic map shard mounting
@@ -725,7 +801,7 @@ function refreshNetStatus() {
   }
 }
 
-setInterval(refreshNetStatus, 250);
+setInterval(() => { refreshNetStatus(); updateAimBanner(); }, 150);
 
 // Sound: the engine mixes in wasm; a Web Audio node pulls from it. Created from
 // the Start click so the browser lets it play.

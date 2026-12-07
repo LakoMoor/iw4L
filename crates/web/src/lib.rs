@@ -168,6 +168,12 @@ mod entry {
         net::web_link::request(net::web_link::PageAction::LeaveLobby);
     }
 
+    /// Whether active gameplay currently wants Pointer Lock (mouse look).
+    #[wasm_bindgen]
+    pub fn want_pointer_lock() -> bool {
+        console::want_pointer_lock()
+    }
+
     /// Live multiplayer state as JSON for the page UI.
     #[wasm_bindgen]
     pub fn net_status() -> String {

@@ -11,8 +11,9 @@
 :root{--bg:#0d0f0a;--panel:rgba(8,10,6,.86);--edge:#59604a;--text:#e9eadf;--dim:#a3a892;--amber:#f0a30a;--amber-d:#b97a00;--red:#d8442a;--ok:#9bb25b;
   --display:"Russo One","Arial Narrow",Impact,sans-serif;--body:"Exo 2",system-ui,sans-serif}
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:400 1rem/1.5 var(--body)}
-#iw4l-canvas{touch-action:none;position:fixed;inset:0;width:100%;height:100%;display:none;outline:none}
+html,body{margin:0;width:100%;height:100%;background:var(--bg);color:var(--text);font:400 1rem/1.5 var(--body)}
+body.running{overflow:hidden}
+#iw4l-canvas{touch-action:none;position:fixed;inset:0;width:100% !important;height:100% !important;display:none;outline:none}
 body.running #iw4l-canvas{display:block}
 body.running #gate{display:none}
 #gate{min-height:100%;display:grid;place-items:center;padding:1.5rem;
@@ -59,6 +60,13 @@ body.running #hud-bar{display:flex}
 .hud-btn:hover{background:rgba(240,163,10,.2)}
 #mp-slot{position:fixed;top:2.8rem;right:.5rem;z-index:30;width:min(30rem,calc(100% - 1rem));max-height:82vh;overflow:auto;background:var(--panel);border:1px solid var(--edge);padding:0 1rem 1rem;display:none}
 #mp-slot.open{display:block}
+#ctrl-slot{position:fixed;top:2.8rem;right:.5rem;z-index:30;width:min(24rem,calc(100% - 1rem));background:var(--panel);border:1px solid var(--edge);padding:.8rem 1rem;display:none;font-size:.88rem}
+#ctrl-slot.open{display:block}
+#ctrl-slot h3{margin:0 0 .5rem;font:400 1rem var(--display);color:var(--amber)}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:.3rem .8rem;margin:0}
+.keys kbd{background:#10130b;border:1px solid var(--edge);padding:.1rem .4rem;font:.78rem ui-monospace,Consolas,monospace;color:var(--amber);text-align:center}
+#aim-banner{position:fixed;top:.6rem;left:50%;transform:translateX(-50%);z-index:25;display:none;align-items:center;gap:.6rem;background:rgba(8,10,6,.86);border:1px solid var(--amber);padding:.4rem .85rem;font-size:.88rem;color:var(--text);white-space:nowrap}
+#aim-banner.show{display:flex}
 .turn-grid{display:grid;grid-template-columns:1fr;gap:.45rem;margin:.5rem 0}
 .turn-grid input{width:100%;font-size:.85rem}
 .step-hint{font-size:.84rem;color:var(--dim);margin:.3rem 0 .5rem}
@@ -66,9 +74,33 @@ body.running #hud-bar{display:flex}
 </head>
 <body>
 <canvas id="iw4l-canvas" tabindex="0"></canvas>
+<div id="aim-banner">
+  <span>Click game to lock mouse</span>
+  <button id="aim-resume" class="btn sm" type="button">Aim</button>
+  <button id="aim-pause" class="btn ghost sm" type="button">Pause (Esc)</button>
+</div>
 <div id="hud-bar">
+  <button id="ctrl-toggle" class="hud-btn" type="button" title="Controls">Controls</button>
   <button id="fs-toggle" class="hud-btn" type="button" title="Toggle fullscreen">Fullscreen</button>
   <button id="mp-toggle" class="hud-btn" type="button">Multiplayer</button>
+</div>
+<div id="ctrl-slot">
+  <h3>Controls</h3>
+  <div class="keys">
+    <kbd>W A S D</kbd><span>Move</span>
+    <kbd>Mouse / LMB / RMB</kbd><span>Look / Fire / Aim (ADS)</span>
+    <kbd>Shift / Space</kbd><span>Sprint / Jump</span>
+    <kbd>C / Ctrl</kbd><span>Crouch / Prone</span>
+    <kbd>R / F</kbd><span>Reload / Use</span>
+    <kbd>1 / 2 / Wheel</kbd><span>Switch weapon</span>
+    <kbd>V / E</kbd><span>Melee knife</span>
+    <kbd>G / Q</kbd><span>Frag / Tactical grenade</span>
+    <kbd>Tab</kbd><span>Scoreboard</span>
+    <kbd>T / Y</kbd><span>Chat / Team chat</span>
+    <kbd>`</kbd><span>Developer console</span>
+    <kbd>Esc</kbd><span>Unlock mouse / Pause menu</span>
+  </div>
+  <p class="step-hint" style="margin-top:.6rem">Click the game to lock the mouse for raw FPS aim. Press Esc to unlock, then Esc again (or Pause) for the menu.</p>
 </div>
 <div id="mp-slot"></div>
 <main id="gate"><div class="card">

@@ -46,17 +46,20 @@ pub(crate) fn apply_window_settings(
     let Ok(mut window) = windows.single_mut() else {
         return;
     };
-    // Fullscreen covers the display; there the resolution sets the render size.
-    if !settings.fullscreen {
-        window
-            .resolution
-            .set_physical_resolution(settings.resolution.width, settings.resolution.height);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Fullscreen covers the display; there the resolution sets the render size.
+        if !settings.fullscreen {
+            window
+                .resolution
+                .set_physical_resolution(settings.resolution.width, settings.resolution.height);
+        }
+        window.mode = if settings.fullscreen {
+            bevy::window::WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        } else {
+            bevy::window::WindowMode::Windowed
+        };
     }
-    window.mode = if settings.fullscreen {
-        bevy::window::WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    } else {
-        bevy::window::WindowMode::Windowed
-    };
     window.present_mode = present_mode;
     *applied = Some(display);
 }
