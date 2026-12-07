@@ -59,6 +59,11 @@ body.dragging .card{outline:2px dashed var(--amber);outline-offset:6px}
 body.running #hud-bar{display:flex}
 .hud-btn{font:400 .85rem var(--display);padding:.4rem .7rem;border:1px solid var(--amber);background:rgba(8,10,6,.78);color:var(--amber);cursor:pointer}
 .hud-btn:hover{background:rgba(240,163,10,.2)}
+@media (max-width:520px){
+  #hud-bar{top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));gap:.25rem}
+  .hud-btn{font-size:.72rem;padding:.3rem .48rem}
+  #ctrl-toggle{display:none}
+}
 #mp-slot{position:fixed;top:2.8rem;right:.5rem;z-index:30;width:min(30rem,calc(100% - 1rem));max-height:82vh;overflow:auto;background:var(--panel);border:1px solid var(--edge);padding:0 1rem 1rem;display:none}
 #mp-slot.open{display:block}
 #ctrl-slot{position:fixed;top:2.8rem;right:.5rem;z-index:30;width:min(24rem,calc(100% - 1rem));background:var(--panel);border:1px solid var(--edge);padding:.8rem 1rem;display:none;font-size:.88rem}

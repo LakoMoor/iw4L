@@ -115,6 +115,7 @@ function build() {
 
   /* Right half: touch look zone */
   #touch .look{right:0;top:12%;width:56%;height:88%}
+  #touch .look-top{display:none}
 
   /* Action buttons */
   #touch .tbtn{
@@ -190,6 +191,86 @@ function build() {
 
   #touch .menu-zone{inset:0;top:44px}
   #touch[data-mode=menu] .game, #touch[data-mode=game] .menu-zone{display:none}
+
+  /* Portrait phone layout: unobstructed upper viewport + full-width upper look
+     zone + compact non-overlapping bottom thumb clusters (fits >= 360px wide). */
+  @media (orientation: portrait) {
+    #touch .look-top{
+      display:block;left:0;top:44px;width:100%;height:46%;
+    }
+    #touch .look{
+      right:0;top:44px;width:54%;height:calc(100% - 44px);
+    }
+    #touch .stick-zone{
+      left:0;top:50%;width:46%;height:50%;
+    }
+    #touch .stick-base{
+      left:max(12px,env(safe-area-inset-left));
+      bottom:calc(max(16px,env(safe-area-inset-bottom)) + 12px);
+      width:112px;height:112px;
+    }
+    #touch .tbtn{
+      width:46px;height:46px;font-size:10px;
+    }
+    #touch .fire-l{
+      left:max(12px,env(safe-area-inset-left));
+      top:auto;
+      bottom:calc(max(16px,env(safe-area-inset-bottom)) + 162px);
+      width:54px;height:54px;font-size:11px;
+    }
+    #touch .weapon{
+      left:auto;transform:none;
+      right:max(10px,env(safe-area-inset-right));
+      bottom:calc(max(12px,env(safe-area-inset-bottom)) + 4px);
+      width:74px;height:36px;padding:0 8px;border-radius:18px;font-size:10px;
+    }
+    #touch .fire-r{
+      right:max(10px,env(safe-area-inset-right));
+      bottom:calc(max(12px,env(safe-area-inset-bottom)) + 50px);
+      width:74px;height:74px;font-size:13px;
+    }
+    #touch .jump{
+      right:max(14px,env(safe-area-inset-right));
+      bottom:calc(max(12px,env(safe-area-inset-bottom)) + 136px);
+      width:48px;height:48px;
+    }
+    #touch .melee{
+      right:max(16px,env(safe-area-inset-right));
+      bottom:calc(max(12px,env(safe-area-inset-bottom)) + 194px);
+      width:44px;height:44px;
+    }
+    #touch .crouch{
+      right:calc(max(10px,env(safe-area-inset-right)) + 84px);
+      bottom:calc(max(12px,env(safe-area-inset-bottom)) + 6px);
+      width:46px;height:46px;
+    }
+    #touch .aim{
+      right:calc(max(10px,env(safe-area-inset-right)) + 84px);
+      bottom:calc(max(12px,env(safe-area-inset-bottom)) + 64px);
+      width:50px;height:50px;font-size:11px;
+    }
+    #touch .reload{
+      right:calc(max(10px,env(safe-area-inset-right)) + 84px);
+      bottom:calc(max(12px,env(safe-area-inset-bottom)) + 126px);
+      width:46px;height:46px;
+    }
+    #touch .grenade{
+      right:calc(max(10px,env(safe-area-inset-right)) + 84px);
+      bottom:calc(max(12px,env(safe-area-inset-bottom)) + 184px);
+      width:44px;height:44px;
+    }
+    #touch .use{
+      right:calc(max(10px,env(safe-area-inset-right)) + 142px);
+      bottom:calc(max(12px,env(safe-area-inset-bottom)) + 66px);
+      width:44px;height:44px;
+    }
+    #touch .topbar{
+      gap:4px;max-width:60vw;
+    }
+    #touch .pill{
+      padding:5px 7px;font-size:11px;
+    }
+  }
   `;
   document.head.appendChild(css);
 
@@ -280,8 +361,10 @@ function build() {
     stickId = t.identifier;
     const size = stickBase.getBoundingClientRect().width || 130;
     const half = size / 2;
-    stickOriginX = Math.max(half + 10, Math.min(t.clientX, innerWidth * 0.42 - half));
-    stickOriginY = Math.max(half + 56, Math.min(t.clientY, innerHeight - half - 10));
+    const portrait = innerHeight > innerWidth;
+    const minTop = portrait ? innerHeight * 0.50 + half : half + 56;
+    stickOriginX = Math.max(half + 8, Math.min(t.clientX, innerWidth * 0.44 - half));
+    stickOriginY = Math.max(minTop, Math.min(t.clientY, innerHeight - half - 10));
     stickBase.style.left = (stickOriginX - half) + "px";
     stickBase.style.top = (stickOriginY - half) + "px";
     stickBase.style.bottom = "auto";
@@ -304,8 +387,9 @@ function build() {
   stickZone.addEventListener("touchend", endStick);
   stickZone.addEventListener("touchcancel", endStick);
 
-  // ---- Game mode: right touch-look zone ----
+  // ---- Game mode: touch-look zones (right side + upper screen in portrait) ----
   const look = el("div", "zone look game");
+  const lookTop = el("div", "zone look-top game");
   let lookId = null, lx = 0, ly = 0;
 
   function sendLookDelta(dx, dy, buttons = 0) {
@@ -317,16 +401,15 @@ function build() {
     });
   }
 
-  look.addEventListener("touchstart", (e) => {
+  const startLook = (e) => {
     if (lookId !== null) return;
     e.preventDefault();
     const t = e.changedTouches[0];
     lookId = t.identifier;
     lx = t.clientX;
     ly = t.clientY;
-  }, { passive: false });
-
-  look.addEventListener("touchmove", (e) => {
+  };
+  const moveLook = (e) => {
     e.preventDefault();
     for (const t of e.changedTouches) {
       if (t.identifier !== lookId) continue;
@@ -334,16 +417,19 @@ function build() {
       lx = t.clientX;
       ly = t.clientY;
     }
-  }, { passive: false });
-
+  };
   const endLook = (e) => {
     for (const t of e.changedTouches) {
       if (t.identifier === lookId) lookId = null;
     }
   };
-  look.addEventListener("touchend", endLook);
-  look.addEventListener("touchcancel", endLook);
-  root.appendChild(look);
+  for (const z of [lookTop, look]) {
+    z.addEventListener("touchstart", startLook, { passive: false });
+    z.addEventListener("touchmove", moveLook, { passive: false });
+    z.addEventListener("touchend", endLook);
+    z.addEventListener("touchcancel", endLook);
+    root.appendChild(z);
+  }
 
   // ---- Multi-touch-safe action buttons ----
   let fireCount = 0;
@@ -521,8 +607,7 @@ export function enableTouch({ force = false } = {}) {
   const coarse = matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
   if (!coarse && !force) return false;
   if (!root) build();
-  // Landscape and fullscreen give the controls room; both are best effort.
+  // Fullscreen gives both portrait and landscape controls room; do not lock orientation.
   document.documentElement.requestFullscreen?.().catch(() => {});
-  screen.orientation?.lock?.("landscape").catch(() => {});
   return true;
 }
