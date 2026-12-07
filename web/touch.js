@@ -17,13 +17,12 @@ const KEY = {
   jump: ["Space", " "],
   crouch: ["KeyC", "c"],
   reload: ["KeyR", "r"],
-  use: ["KeyF", "f"],
+  use: ["KeyE", "e"],
   sprint: ["ShiftLeft", "Shift"],
   board: ["Tab", "Tab"],
   menu: ["Escape", "Escape"],
-  weapon: ["Digit1", "1"],
   melee: ["KeyV", "v"],
-  grenade: ["KeyG", "g"],
+  grenade: ["KeyF", "f"],
 };
 
 let lookSpeed = Number(localStorage.getItem("iw4l.touchSens")) || 1.8;
@@ -65,12 +64,18 @@ function pointer(type, x, y, buttons, extra = {}) {
   }));
 }
 
+function tapMouse(button, mask, ms = 50) {
+  pointer("pointerdown", innerWidth / 2, innerHeight / 2, mask, { button });
+  setTimeout(() => pointer("pointerup", innerWidth / 2, innerHeight / 2, 0, { button }), ms);
+}
+
+// Engine default binds MOUSE2 to +toggleads_throw (toggles on press), so each
+// state flip sends a clean MOUSE2 tap.
 function setAds(on, btnEl) {
   if (adsActive === on) return;
   adsActive = on;
   btnEl?.classList.toggle("on", on);
-  document.getElementById("crosshair")?.classList.toggle("ads", on);
-  pointer(on ? "pointerdown" : "pointerup", innerWidth / 2, innerHeight / 2, on ? 2 : 0, { button: 2 });
+  tapMouse(2, 2);
 }
 
 let mode = "menu";
@@ -533,7 +538,10 @@ function build() {
   keyBtn("crouch", "CROUCH", "crouch");
   keyBtn("reload", "RELOAD", "reload", () => { if (adsActive) setAds(false, adsBtn); });
   keyBtn("use", "USE", "use");
-  keyBtn("weapon", "SWAP WEAPON", "weapon", () => { if (adsActive) setAds(false, adsBtn); });
+  holdBtn("weapon", "SWAP", () => {
+    if (adsActive) setAds(false, adsBtn);
+    tapMouse(1, 4);
+  }, () => {});
   keyBtn("grenade", "NADE", "grenade");
   keyBtn("melee", "KNIFE", "melee");
 

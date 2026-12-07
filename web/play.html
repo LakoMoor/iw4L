@@ -73,16 +73,6 @@ body.running #hud-bar{display:flex}
 .keys kbd{background:#10130b;border:1px solid var(--edge);padding:.1rem .4rem;font:.78rem ui-monospace,Consolas,monospace;color:var(--amber);text-align:center}
 #aim-banner{position:fixed;top:.6rem;left:50%;transform:translateX(-50%);z-index:25;display:none;align-items:center;gap:.6rem;background:rgba(8,10,6,.86);border:1px solid var(--amber);padding:.4rem .85rem;font-size:.88rem;color:var(--text);white-space:nowrap}
 #aim-banner.show{display:flex}
-#crosshair{position:fixed;left:50%;top:50%;width:32px;height:32px;margin:-16px 0 0 -16px;pointer-events:none;z-index:15;display:none}
-#crosshair.show{display:block}
-#crosshair i{position:absolute;background:rgba(255,255,255,.92);box-shadow:0 0 2px #000,0 0 1px #000}
-#crosshair .dot{left:15px;top:15px;width:2px;height:2px;border-radius:50%;background:var(--amber)}
-#crosshair .t{left:15px;top:3px;width:2px;height:8px}
-#crosshair .b{left:15px;bottom:3px;width:2px;height:8px}
-#crosshair .l{top:15px;left:3px;height:2px;width:8px}
-#crosshair .r{top:15px;right:3px;height:2px;width:8px}
-#crosshair.ads .t,#crosshair.ads .b,#crosshair.ads .l,#crosshair.ads .r{opacity:0}
-#crosshair.ads .dot{left:14px;top:14px;width:4px;height:4px;background:#ff3b30;box-shadow:0 0 4px #ff3b30,0 0 1px #000}
 .turn-grid{display:grid;grid-template-columns:1fr;gap:.45rem;margin:.5rem 0}
 .turn-grid input{width:100%;font-size:.85rem}
 .step-hint{font-size:.84rem;color:var(--dim);margin:.3rem 0 .5rem}
@@ -90,7 +80,6 @@ body.running #hud-bar{display:flex}
 </head>
 <body>
 <canvas id="iw4l-canvas" tabindex="0"></canvas>
-<div id="crosshair" aria-hidden="true"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><i class="dot"></i></div>
 <div id="aim-banner">
   <span>Click game to lock mouse</span>
   <button id="aim-resume" class="btn sm" type="button">Aim</button>
@@ -108,10 +97,10 @@ body.running #hud-bar{display:flex}
     <kbd>Mouse / LMB / RMB</kbd><span>Look / Fire / Aim (ADS)</span>
     <kbd>Shift / Space</kbd><span>Sprint / Jump</span>
     <kbd>C / Ctrl</kbd><span>Crouch / Prone</span>
-    <kbd>R / F</kbd><span>Reload / Use</span>
-    <kbd>1 / 2 / Wheel</kbd><span>Switch weapon</span>
-    <kbd>V / E</kbd><span>Melee knife</span>
-    <kbd>G / Q</kbd><span>Frag / Tactical grenade</span>
+    <kbd>R / E</kbd><span>Reload / Use</span>
+    <kbd>MMB / Wheel</kbd><span>Switch weapon</span>
+    <kbd>V</kbd><span>Melee knife</span>
+    <kbd>F / G</kbd><span>Frag / Tactical grenade</span>
     <kbd>Tab</kbd><span>Scoreboard</span>
     <kbd>T / Y</kbd><span>Chat / Team chat</span>
     <kbd>`</kbd><span>Developer console</span>

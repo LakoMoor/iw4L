@@ -462,14 +462,12 @@ function updateAimBanner() {
   const locked = document.pointerLockElement === canvas;
   const panelOpen = $("mp-slot").classList.contains("open") || $("ctrl-slot").classList.contains("open");
   $("aim-banner").classList.toggle("show", Boolean(want && !locked && !panelOpen));
-  $("crosshair").classList.toggle("show", Boolean(want && !panelOpen));
   if (!want && locked) {
     document.exitPointerLock?.();
   }
   if (want !== lastWantedLock) {
     lastWantedLock = want;
     setTouchMode(want ? "game" : "menu");
-    if (!want) $("crosshair").classList.remove("ads");
   }
 }
 
@@ -477,16 +475,12 @@ canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener("auxclick", (e) => e.preventDefault());
 canvas.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "touch") return;
-  if (e.button === 2) $("crosshair").classList.add("ads");
   canvas.focus();
   $("mp-slot").classList.remove("open");
   $("ctrl-slot").classList.remove("open");
   if (gameStarted && engineReady && typeof want_pointer_lock === "function" && want_pointer_lock()) {
     requestRawPointerLock();
   }
-});
-window.addEventListener("pointerup", (e) => {
-  if (e.pointerType !== "touch" && e.button === 2) $("crosshair").classList.remove("ads");
 });
 $("aim-resume").addEventListener("click", () => {
   canvas.focus();
