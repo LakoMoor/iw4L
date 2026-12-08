@@ -240,15 +240,48 @@ const MODE_NAMES = {
   ctf: "Capture the Flag",
 };
 
-const picked = (text, cls) => { $("picked").textContent = text; $("picked").className = cls || ""; };
+const picked = (text, cls) => {
+  $("picked").textContent = text;
+  const pill = $("picked-pill");
+  if (pill) pill.className = "status-pill" + (cls ? " " + cls : "");
+};
 
-function populateMapSelects(maps, preferred) {
+function selectMap(mapName) {
+  $("map").value = mapName;
+  $("mp-map").value = mapName;
+  localStorage.setItem("iw4l.map", mapName);
+  for (const btn of $("map-grid").querySelectorAll(".map-tile")) {
+    const active = btn.dataset.map === mapName;
+    btn.classList.toggle("selected", active);
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+  }
+}
+
+function populateMapSelects(maps, preferred, parts = []) {
   const chosen = maps.includes(preferred) ? preferred : maps[0];
   for (const sel of [$("map"), $("mp-map")]) {
     sel.replaceChildren(...maps.map((m) => new Option(MAP_NAMES[m] || m, m)));
     sel.value = chosen;
   }
+  const grid = $("map-grid");
+  grid.replaceChildren();
+  for (const m of maps) {
+    const part = parts.find((p) => p.name === m);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "map-tile" + (m === chosen ? " selected" : "");
+    btn.dataset.map = m;
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", m === chosen ? "true" : "false");
+    btn.textContent = MAP_NAMES[m] || m;
+    const sub = document.createElement("small");
+    sub.textContent = part ? `${Math.round(part.len / 1e6)} MB` : m;
+    btn.appendChild(sub);
+    btn.addEventListener("click", () => selectMap(m));
+    grid.appendChild(btn);
+  }
 }
+populateMapSelects(["mp_rust", "mp_boneyard", "mp_terminal", "mp_favela"], localStorage.getItem("iw4l.map") || "mp_rust");
 
 async function useSource(src, label) {
   $("start").disabled = true;
@@ -267,7 +300,7 @@ async function useSource(src, label) {
     return false;
   }
   const want = params.get("map") || localStorage.getItem("iw4l.map") || $("map").value;
-  populateMapSelects(maps, want);
+  populateMapSelects(maps, want, parts);
   source = src;
   tocParts = parts;
   picked(
@@ -276,6 +309,7 @@ async function useSource(src, label) {
     "ok"
   );
   $("resume").hidden = true;
+  $("source-box").open = false;
   $("start").disabled = !navigator.gpu;
   return true;
 }
@@ -422,6 +456,20 @@ addEventListener("drop", async (e) => {
   if (file) useSource(fileSource(file), file.name);
 });
 
+function syncStageSize() {
+  const stage = $("stage");
+  if (!stage) return;
+  const vv = window.visualViewport;
+  const w = Math.round(vv ? vv.width : window.innerWidth);
+  const h = Math.round(vv ? vv.height : window.innerHeight);
+  stage.style.width = w + "px";
+  stage.style.height = h + "px";
+}
+window.addEventListener("resize", syncStageSize);
+window.addEventListener("orientationchange", () => setTimeout(syncStageSize, 120));
+window.visualViewport?.addEventListener("resize", syncStageSize);
+document.addEventListener("fullscreenchange", () => setTimeout(syncStageSize, 60));
+
 async function start() {
   if (gameStarted) return;
   $("start").disabled = true;
@@ -440,11 +488,16 @@ async function start() {
   await restoreSaved();
   gameStarted = true;
   document.body.classList.add("running");
+  syncStageSize();
   $("mp-slot").appendChild($("mp"));
+  $("mp").open = true;
   $("iw4l-canvas").focus();
   enableTouch({ force: params.has("touch") });
   if (params.has("noshadow")) set_shadows(0);
   if (params.has("shadowdark")) set_shadows(2);
+  // Wait two frames so #stage finishes layout before winit reads its dimensions.
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  syncStageSize();
   if (params.has("launch")) run_map(params.get("launch")); else run();
 }
 
@@ -491,10 +544,31 @@ $("load-url").addEventListener("click", () => {
     }
   }
   picked("no file selected — choose a local .iw4pk or paste a direct URL");
+  $("source-box").open = true;
   tryResume();
 })();
 
-// Fullscreen & Controls toggles
+// Fullscreen & Slide-Over Drawer (Multiplayer / Controls)
+const drawer = $("drawer");
+function openDrawer(tab) {
+  const isMp = tab === "mp";
+  $("tab-mp").classList.toggle("active", isMp);
+  $("tab-ctrl").classList.toggle("active", !isMp);
+  $("mp-slot").hidden = !isMp;
+  $("ctrl-slot").hidden = isMp;
+  drawer.classList.add("open");
+  if (document.pointerLockElement) document.exitPointerLock?.();
+  updateAimBanner();
+}
+function closeDrawer() {
+  drawer.classList.remove("open");
+  $("iw4l-canvas").focus();
+  updateAimBanner();
+}
+$("tab-mp").addEventListener("click", () => openDrawer("mp"));
+$("tab-ctrl").addEventListener("click", () => openDrawer("ctrl"));
+$("drawer-close").addEventListener("click", closeDrawer);
+
 $("fs-toggle").addEventListener("click", () => {
   if (document.fullscreenElement) {
     document.exitFullscreen?.().catch(() => {});
@@ -503,11 +577,11 @@ $("fs-toggle").addEventListener("click", () => {
   }
 });
 document.addEventListener("fullscreenchange", () => {
-  $("fs-toggle").textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+  $("fs-toggle").textContent = document.fullscreenElement ? "Exit" : "Full";
 });
 $("ctrl-toggle").addEventListener("click", () => {
-  $("mp-slot").classList.remove("open");
-  $("ctrl-slot").classList.toggle("open");
+  if (drawer.classList.contains("open") && !$("ctrl-slot").hidden) closeDrawer();
+  else openDrawer("ctrl");
 });
 
 // ---- Browser FPS controls: raw Pointer Lock, right-click ADS, key hygiene ----
@@ -529,7 +603,7 @@ function requestRawPointerLock() {
 function updateAimBanner() {
   const want = gameStarted && engineReady && typeof want_pointer_lock === "function" && want_pointer_lock();
   const locked = document.pointerLockElement === canvas;
-  const panelOpen = $("mp-slot").classList.contains("open") || $("ctrl-slot").classList.contains("open");
+  const panelOpen = drawer.classList.contains("open");
   $("aim-banner").classList.toggle("show", Boolean(want && !locked && !panelOpen));
   if (!want && locked) {
     document.exitPointerLock?.();
@@ -548,8 +622,7 @@ canvas.addEventListener("auxclick", (e) => e.preventDefault());
 canvas.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "touch") return;
   canvas.focus();
-  $("mp-slot").classList.remove("open");
-  $("ctrl-slot").classList.remove("open");
+  if (drawer.classList.contains("open")) closeDrawer();
   if (gameStarted && engineReady && typeof want_pointer_lock === "function" && want_pointer_lock()) {
     requestRawPointerLock();
   }
@@ -894,10 +967,8 @@ if (params.has("rtctest")) {
 }
 
 $("mp-toggle").addEventListener("click", () => {
-  $("ctrl-slot").classList.remove("open");
-  $("mp-slot").classList.toggle("open");
-  $("mp").open = true;
-  updateAimBanner();
+  if (drawer.classList.contains("open") && !$("mp-slot").hidden) closeDrawer();
+  else openDrawer("mp");
 });
 
 // Lobby / Match actions with automatic map shard mounting
@@ -975,7 +1046,7 @@ function refreshNetStatus() {
 
   // HUD badge
   const peerCount = st.room ? st.room.players : (st.guestLinks + (st.hostLinkOpen ? 1 : 0));
-  $("mp-toggle").textContent = peerCount > 0 ? `Multiplayer (${peerCount})` : "Multiplayer";
+  $("mp-toggle").textContent = peerCount > 0 ? `MP (${peerCount})` : "MP";
 
   if (isHosting && st.room) {
     const mName = MAP_NAMES[st.room.map] || st.room.map;
