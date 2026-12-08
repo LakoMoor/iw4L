@@ -601,6 +601,13 @@ export function setTouchMode(next) {
   if (root && next !== mode) setMode(next);
 }
 
+/** Keep mobile ADS button highlight & sensitivity synced with actual engine ADS state. */
+export function syncAdsState(engineAds) {
+  if (!root || adsActive === Boolean(engineAds)) return;
+  adsActive = Boolean(engineAds);
+  adsBtn?.classList.toggle("on", adsActive);
+}
+
 function setMode(next) {
   mode = next;
   root.dataset.mode = mode;

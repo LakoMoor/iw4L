@@ -412,11 +412,15 @@ fn publish_client_action_input(
     let captured = !devices.focused || modal_captured || overlay.0;
     physical.blocked.retain(|button| inputs.pressed(*button));
 
-    let akimbo = prediction
+    let local_ps = prediction
         .0
         .predicted_local()
-        .or_else(|| presented.player(local.0))
-        .is_some_and(|ps| ps.last_weapon_hand == 1);
+        .or_else(|| presented.player(local.0));
+    let akimbo = local_ps.is_some_and(|ps| ps.last_weapon_hand == 1);
+    IS_ADS_ACTIVE.store(
+        local_ps.is_some_and(|ps| ps.f_weapon_pos_frac > 0.25),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let mut current = [0; input_iw4::KEY_COUNT];
     for (button, id) in binds.iter() {
         let id = crate::binds::gameplay_binding(button, id, akimbo);
@@ -624,11 +628,17 @@ fn publish_client_action_input(
 /// only reports relative motion to a held pointer the view stops turning while
 /// every key, and the console, still work.
 static WANT_POINTER_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static IS_ADS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether gameplay currently wants the pointer locked (used by the browser page
 /// to request/release Pointer Lock inside genuine user gestures).
 pub fn want_pointer_lock() -> bool {
     WANT_POINTER_LOCK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the local player is currently aiming down sights.
+pub fn is_ads_active() -> bool {
+    IS_ADS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn sync_cursor_grab(

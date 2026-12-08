@@ -340,3 +340,73 @@ export function describePath(path) {
     default: return "Connecting…";
   }
 }
+
+/** Generate a readable 6-character room code (no ambiguous 0/O/1/I). */
+export function randomRoomCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => chars[b % chars.length]).join("");
+}
+
+function signalWsUrl(baseUrl, roomCode, role) {
+  const clean = String(baseUrl).trim().replace(/\/+$/, "").replace(/^http/, "ws");
+  return `${clean}/room/${encodeURIComponent(roomCode.toUpperCase())}?role=${role}`;
+}
+
+/**
+ * Connect a Host to an optional WebSocket signaling relay (web/signal-worker.js)
+ * so guests can join with a 6-character room code without manual SDP copy-paste.
+ */
+export function attachSignalHost(host, signalBaseUrl, roomCode, onStatus = () => {}) {
+  const ws = new WebSocket(signalWsUrl(signalBaseUrl, roomCode, "host"));
+  const pendingByGuest = new Map();
+  ws.addEventListener("open", () => onStatus("Room " + roomCode + " live — waiting for friends…"));
+  ws.addEventListener("message", async (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === "guest-join") {
+      try {
+        onStatus("Friend joining room " + roomCode + "…");
+        const { member, code } = await host.invite();
+        pendingByGuest.set(msg.guestId, member);
+        ws.send(JSON.stringify({ type: "offer", guestId: msg.guestId, code }));
+      } catch (err) {
+        onStatus("Invite failed: " + err.message);
+      }
+    } else if (msg.type === "answer") {
+      const member = pendingByGuest.get(msg.guestId);
+      if (member != null) {
+        pendingByGuest.delete(msg.guestId);
+        host.accept(member, msg.code).catch((err) => onStatus("Accept failed: " + err.message));
+      }
+    }
+  });
+  ws.addEventListener("error", () => onStatus("Signaling error — you can still use manual invite codes."));
+  return { close: () => { try { ws.close(); } catch {} } };
+}
+
+/**
+ * Connect a Guest to an optional WebSocket signaling relay using a 6-char room code.
+ */
+export function attachSignalGuest(guest, signalBaseUrl, roomCode, onStatus = () => {}) {
+  const ws = new WebSocket(signalWsUrl(signalBaseUrl, roomCode, "guest"));
+  ws.addEventListener("open", () => onStatus("Connecting to room " + roomCode + "…"));
+  ws.addEventListener("message", async (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === "offer") {
+      try {
+        const code = await guest.join(msg.code);
+        ws.send(JSON.stringify({ type: "answer", code }));
+        onStatus("Handshake sent — establishing direct P2P link…");
+      } catch (err) {
+        onStatus("Join failed: " + err.message);
+      }
+    } else if (msg.type === "error") {
+      onStatus(msg.message || "Room not found.");
+    }
+  });
+  ws.addEventListener("error", () => onStatus("Signaling error — you can still use manual invite codes."));
+  return { close: () => { try { ws.close(); } catch {} } };
+}

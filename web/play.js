@@ -1,6 +1,6 @@
 Error.stackTraceLimit = 80;
-import { enableTouch, setTouchMode } from "./touch.js";
-import { Host, Guest, describePath } from "./rtc.js";
+import { enableTouch, setTouchMode, syncAdsState } from "./touch.js";
+import { Host, Guest, describePath, randomRoomCode, attachSignalHost, attachSignalGuest } from "./rtc.js";
 import init, {
   mount_shard,
   mount_named_shard,
@@ -18,6 +18,7 @@ import init, {
   net_leave,
   net_status,
   want_pointer_lock,
+  is_ads_active,
   audio_tick,
   set_shadows,
   audio_pull,
@@ -64,6 +65,39 @@ function fileSource(file) {
   };
 }
 
+const RANGE_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB chunks for resilient mobile downloads
+
+async function fetchRangeChunk(url, start, end, onDelta) {
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+      if (res.status !== 206) throw new Error("range fetch failed: HTTP " + res.status);
+      const expected = end - start;
+      if (!onDelta || !res.body) {
+        const buf = new Uint8Array(await res.arrayBuffer());
+        if (onDelta) onDelta(buf.length);
+        return buf;
+      }
+      const reader = res.body.getReader();
+      const out = new Uint8Array(expected);
+      let at = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        out.set(value, at);
+        at += value.length;
+        onDelta(value.length);
+      }
+      return out;
+    } catch (e) {
+      lastErr = e;
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 async function urlSource(url) {
   const head = await fetch(url, { headers: { Range: "bytes=0-0" } });
   if (!head.ok && head.status !== 206) throw new Error("HTTP " + head.status);
@@ -74,21 +108,17 @@ async function urlSource(url) {
     url,
     size,
     slice: async (a, b, onProgress) => {
-      const res = await fetch(url, { headers: { Range: `bytes=${a}-${b - 1}` } });
-      if (res.status !== 206) throw new Error("range fetch failed: HTTP " + res.status);
       const total = b - a;
-      if (!onProgress || !res.body) {
-        return new Uint8Array(await res.arrayBuffer());
+      if (total <= RANGE_CHUNK_BYTES) {
+        let done = 0;
+        return await fetchRangeChunk(url, a, b, onProgress ? (d) => { done += d; onProgress(done, total); } : null);
       }
-      const reader = res.body.getReader();
       const out = new Uint8Array(total);
-      let at = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        out.set(value, at);
-        at += value.length;
-        onProgress(at, total);
+      let done = 0;
+      for (let off = a; off < b; off += RANGE_CHUNK_BYTES) {
+        const end = Math.min(off + RANGE_CHUNK_BYTES, b);
+        const chunk = await fetchRangeChunk(url, off, end, onProgress ? (d) => { done += d; onProgress(done, total); } : null);
+        out.set(chunk, off - a);
       }
       return out;
     },
@@ -127,10 +157,49 @@ async function writeCachedShard(key, bytes) {
     const w = await fh.createWritable();
     await w.write(bytes);
     await w.close();
+    refreshCacheInfo();
   } catch {
     // Quota exceeded or unsupported — continue without failing.
   }
 }
+
+async function refreshCacheInfo() {
+  const dir = await cacheDir();
+  if (!dir || !dir.entries) return;
+  let names = [], total = 0;
+  try {
+    for await (const [name, handle] of dir.entries()) {
+      if (handle.kind !== "file" || !name.endsWith(".shard")) continue;
+      const f = await handle.getFile();
+      names.push(name.split("-")[0]);
+      total += f.size;
+    }
+  } catch {
+    return;
+  }
+  const row = $("cache-row");
+  if (!names.length) {
+    row.hidden = true;
+    return;
+  }
+  row.hidden = false;
+  $("cache-info").textContent = `Cached in browser: ${names.join(", ")} (${Math.round(total / 1e6)} MB)`;
+}
+
+$("clear-cache").addEventListener("click", async () => {
+  const dir = await cacheDir();
+  if (!dir || !dir.entries) return;
+  try {
+    for await (const [name] of dir.entries()) {
+      await dir.removeEntry(name).catch(() => {});
+    }
+    log("browser shard cache cleared");
+    refreshCacheInfo();
+  } catch (e) {
+    log("could not clear cache: " + e.message, "err");
+  }
+});
+refreshCacheInfo();
 
 // The game file is shard bytes back to back, then a JSON table, its length and a magic.
 async function readToc(src) {
@@ -469,6 +538,9 @@ function updateAimBanner() {
     lastWantedLock = want;
     setTouchMode(want ? "game" : "menu");
   }
+  if (gameStarted && engineReady && typeof is_ads_active === "function") {
+    syncAdsState(is_ads_active());
+  }
 }
 
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -571,6 +643,7 @@ function wire(r) {
 function pumpTick() {
   if (!engineReady) return;
   audio_tick();
+  pumpAudioWorklet();
   const packed = net_tick();
   if (!packed.length) return;
   const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
@@ -590,6 +663,10 @@ try {
 }
 
 let pending = null;
+let signalConn = null;
+const activeSignalUrl = () =>
+  params.get("signal") || globalThis.IW4L_SIGNAL_URL || localStorage.getItem("iw4l.signal") || "";
+
 async function newInvite() {
   $("invite").value = "";
   $("invite").placeholder = "Gathering ICE candidates…";
@@ -604,6 +681,7 @@ async function newInvite() {
 }
 
 $("host-new").addEventListener("click", () => {
+  signalConn?.close(); signalConn = null;
   room?.close();
   peerRow.clear();
   peers.replaceChildren();
@@ -612,6 +690,20 @@ $("host-new").addEventListener("click", () => {
   wire(room);
   $("host-box").hidden = false;
   $("join-box").hidden = true;
+  const sig = activeSignalUrl();
+  if (sig) {
+    const code = randomRoomCode();
+    $("room-code").value = code;
+    $("signal-box").hidden = false;
+    $("signal-host-row").hidden = false;
+    $("signal-join-row").hidden = true;
+    signalConn = attachSignalHost(room, sig, code, (msg) => {
+      $("signal-hint").textContent = msg;
+      log(msg, "ok");
+    });
+  } else {
+    $("signal-box").hidden = true;
+  }
   newInvite().catch((e) => log("error: " + e, "err"));
   refreshNetStatus();
 });
@@ -622,6 +714,14 @@ $("copy-invite-link").addEventListener("click", () => {
   if (!code) return;
   const url = `${location.origin}${location.pathname}#invite=${code}`;
   copyText($("copy-invite-link"), url);
+});
+$("copy-room-link").addEventListener("click", () => {
+  const code = $("room-code").value.trim();
+  if (!code) return;
+  const sig = activeSignalUrl();
+  const q = sig && !globalThis.IW4L_SIGNAL_URL ? `?signal=${encodeURIComponent(sig)}` : "";
+  const url = `${location.origin}${location.pathname}${q}#room=${code}`;
+  copyText($("copy-room-link"), url);
 });
 $("accept").addEventListener("click", () =>
   room.accept(pending, $("answer").value)
@@ -644,7 +744,11 @@ async function createAnswerFromInvite() {
   log("answer ready — send it back to the host", "ok");
 }
 
-$("join-new").addEventListener("click", () => {
+function joinByRoomCode(rawCode) {
+  const sig = activeSignalUrl();
+  const code = String(rawCode || "").trim().toUpperCase();
+  if (!sig || !code) return;
+  signalConn?.close();
   room?.close();
   peerRow.clear();
   peers.replaceChildren();
@@ -653,17 +757,46 @@ $("join-new").addEventListener("click", () => {
   wire(room);
   $("join-box").hidden = false;
   $("host-box").hidden = true;
+  $("signal-box").hidden = false;
+  $("signal-host-row").hidden = true;
+  $("signal-join-row").hidden = false;
+  $("join-room-code").value = code;
+  signalConn = attachSignalGuest(room, sig, code, (msg) => {
+    $("signal-hint").textContent = msg;
+    log(msg, "ok");
+  });
+}
+
+$("join-new").addEventListener("click", () => {
+  signalConn?.close(); signalConn = null;
+  room?.close();
+  peerRow.clear();
+  peers.replaceChildren();
+  roomRole = "guest";
+  room = new Guest();
+  wire(room);
+  $("join-box").hidden = false;
+  $("host-box").hidden = true;
+  const sig = activeSignalUrl();
+  $("signal-box").hidden = !sig;
+  $("signal-host-row").hidden = true;
+  $("signal-join-row").hidden = !sig;
   refreshNetStatus();
 });
+$("join-room-btn").addEventListener("click", () => joinByRoomCode($("join-room-code").value));
 $("make-answer").addEventListener("click", () =>
   createAnswerFromInvite().catch((e) => log("error: " + e.message, "err"))
 );
 $("copy-answer").addEventListener("click", () => copyText($("copy-answer"), $("my-answer").value));
 
-// Shareable #invite=IW4L1... link auto-opens the Join flow.
+// Shareable #invite=IW4L1... or #room=XXXXXX link auto-opens the Join flow.
 {
+  const hashRoom = location.hash.match(/room=([A-Za-z0-9_-]{4,16})/i);
   const hashInvite = location.hash.match(/IW4L1\.[A-Za-z0-9_-]+/);
-  if (hashInvite) {
+  if (hashRoom && activeSignalUrl()) {
+    $("mp").open = true;
+    joinByRoomCode(hashRoom[1]);
+  } else if (hashInvite) {
     $("mp").open = true;
     roomRole = "guest";
     room = new Guest();
@@ -675,8 +808,10 @@ $("copy-answer").addEventListener("click", () => copyText($("copy-answer"), $("m
   }
 }
 
-// TURN relay configuration in localStorage
+// Signaling & TURN relay configuration in localStorage
 {
+  const savedSignal = localStorage.getItem("iw4l.signal") || "";
+  if (savedSignal) $("signal-url").value = savedSignal;
   try {
     const saved = JSON.parse(localStorage.getItem("iw4l.turn") || "null");
     if (saved) {
@@ -686,21 +821,25 @@ $("copy-answer").addEventListener("click", () => copyText($("copy-answer"), $("m
     }
   } catch {}
   $("turn-save").addEventListener("click", () => {
+    const sig = $("signal-url").value.trim();
+    if (sig) localStorage.setItem("iw4l.signal", sig);
+    else localStorage.removeItem("iw4l.signal");
     const urls = $("turn-url").value.trim();
     if (!urls) {
       localStorage.removeItem("iw4l.turn");
-      $("turn-msg").textContent = "Cleared.";
-      return;
+    } else {
+      localStorage.setItem("iw4l.turn", JSON.stringify({
+        urls,
+        username: $("turn-user").value.trim(),
+        credential: $("turn-pass").value,
+      }));
     }
-    localStorage.setItem("iw4l.turn", JSON.stringify({
-      urls,
-      username: $("turn-user").value.trim(),
-      credential: $("turn-pass").value,
-    }));
     $("turn-msg").textContent = "Saved. Click Host/Join again to apply.";
   });
   $("turn-clear").addEventListener("click", () => {
+    localStorage.removeItem("iw4l.signal");
     localStorage.removeItem("iw4l.turn");
+    $("signal-url").value = "";
     $("turn-url").value = "";
     $("turn-user").value = "";
     $("turn-pass").value = "";
@@ -921,13 +1060,60 @@ function refreshNetStatus() {
 
 setInterval(() => { refreshNetStatus(); updateAimBanner(); }, 150);
 
-// Sound: the engine mixes in wasm; a Web Audio node pulls from it. Created from
-// the Start click so the browser lets it play.
+// Sound: the engine mixes in wasm; an AudioWorkletNode pulls stereo blocks fed
+// from the pump timer (falls back to ScriptProcessorNode if worklets are unavailable).
 let audioCtx = null;
+let audioWorkletNode = null;
+let audioScheduledUntil = 0;
+
+function pumpAudioWorklet() {
+  if (!audioCtx || !audioWorkletNode || audioCtx.state !== "running" || !engineReady) return;
+  const now = audioCtx.currentTime;
+  const sr = audioCtx.sampleRate;
+  // Maintain ~45 ms cushion ahead of hardware clock, clamped to avoid runaway after tab pause.
+  if (audioScheduledUntil < now || audioScheduledUntil > now + 0.15) {
+    audioScheduledUntil = now;
+  }
+  const target = now + 0.045;
+  while (audioScheduledUntil < target) {
+    const frames = 512;
+    const pcm = audio_pull(frames, sr);
+    let peak = 0;
+    for (let i = 0; i < pcm.length; i++) peak = Math.max(peak, Math.abs(pcm[i]));
+    const copy = new Float32Array(pcm);
+    audioWorkletNode.port.postMessage(copy, [copy.buffer]);
+    audioScheduledUntil += frames / sr;
+    const stat = (window.__audio ||= { blocks: 0, peak: 0, state: "", mode: "worklet" });
+    stat.blocks++; stat.peak = Math.max(stat.peak, peak); stat.state = audioCtx.state;
+  }
+}
+
 export function startAudio() {
   if (audioCtx) return;
   try {
     audioCtx = new AudioContext({ latencyHint: "interactive" });
+    const resume = () => audioCtx.state !== "running" && audioCtx.resume();
+    addEventListener("pointerdown", resume);
+    addEventListener("keydown", resume);
+
+    if (audioCtx.audioWorklet) {
+      audioCtx.audioWorklet.addModule("./audio-worklet.js").then(() => {
+        audioWorkletNode = new AudioWorkletNode(audioCtx, "iw4l-audio-out", {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        audioWorkletNode.connect(audioCtx.destination);
+      }).catch(() => attachScriptProcessorFallback());
+    } else {
+      attachScriptProcessorFallback();
+    }
+  } catch (e) { console.warn("audio unavailable", e); }
+}
+
+function attachScriptProcessorFallback() {
+  if (!audioCtx || audioWorkletNode) return;
+  try {
     const node = audioCtx.createScriptProcessor(2048, 0, 2);
     node.onaudioprocess = (e) => {
       if (!engineReady) return;
@@ -940,14 +1126,11 @@ export function startAudio() {
         r[i] = pcm[i * 2 + 1];
         peak = Math.max(peak, Math.abs(l[i]), Math.abs(r[i]));
       }
-      const stat = (window.__audio ||= { blocks: 0, peak: 0, state: "" });
+      const stat = (window.__audio ||= { blocks: 0, peak: 0, state: "", mode: "script" });
       stat.blocks++; stat.peak = Math.max(stat.peak, peak); stat.state = audioCtx.state;
     };
     node.connect(audioCtx.destination);
-    const resume = () => audioCtx.state !== "running" && audioCtx.resume();
-    addEventListener("pointerdown", resume);
-    addEventListener("keydown", resume);
-  } catch (e) { console.warn("audio unavailable", e); }
+  } catch {}
 }
 
 // Touch layout follows the match: sticks while playing, pointer while a menu is up.

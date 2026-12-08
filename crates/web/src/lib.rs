@@ -174,6 +174,12 @@ mod entry {
         console::want_pointer_lock()
     }
 
+    /// Whether the local player is currently aiming down sights.
+    #[wasm_bindgen]
+    pub fn is_ads_active() -> bool {
+        console::is_ads_active()
+    }
+
     /// Live multiplayer state as JSON for the page UI.
     #[wasm_bindgen]
     pub fn net_status() -> String {
